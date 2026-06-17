@@ -6,7 +6,7 @@
  * interesting logic lives in the unit-tested modules; this file is the
  * integration seam exercised by the e2e tests.
  */
-import { realpathSync, readFileSync, mkdirSync } from "node:fs";
+import { realpathSync, readFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
 import { resolve as resolvePath, join } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs, ArgError } from "./args.ts";
@@ -64,7 +64,8 @@ Anything after -- is forwarded verbatim to claude, e.g.:
 Subcommand:
   egress                 show hosts the sandbox denied (the usual cause of a
                          failed request); --allowed shows reached hosts
-                         instead, --json emits the raw summary.
+                         instead, --json emits the raw summary, --clear wipes
+                         the log.
 `;
 
 const EGRESS_HELP = `agent-sandbox egress — review logged egress decisions
@@ -77,6 +78,7 @@ allow-file to permit it.
 
   --allowed              list allowed (reached) hosts instead of denied
   --json                 emit the summary as JSON
+  --clear                delete the egress log and exit
   --state-dir <path>     read the log from this state dir (default: XDG)
   -h, --help             show this help
 `;
@@ -208,11 +210,13 @@ async function main(argv: string[]): Promise<number> {
 function runEgressCommand(argv: readonly string[]): number {
   let decision: EgressDecision = "deny";
   let json = false;
+  let clear = false;
   let stateDirOverride: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--allowed") decision = "allow";
     else if (a === "--json") json = true;
+    else if (a === "--clear") clear = true;
     else if (a === "--state-dir") stateDirOverride = argv[++i];
     else if (a === "-h" || a === "--help") {
       process.stdout.write(EGRESS_HELP);
@@ -226,10 +230,18 @@ function runEgressCommand(argv: readonly string[]): number {
   const home = process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir();
   const stateDir =
     stateDirOverride ?? process.env.AGENT_SANDBOX_STATE_DIR ?? resolvePaths(process.env, home).stateDir;
+  const file = join(stateDir, EGRESS_LOG);
+
+  if (clear) {
+    const existed = existsSync(file);
+    rmSync(file, { force: true });
+    process.stdout.write(existed ? `Cleared egress log: ${file}\n` : `No egress log to clear (${file}).\n`);
+    return 0;
+  }
 
   let content: string;
   try {
-    content = readFileSync(join(stateDir, EGRESS_LOG), "utf8");
+    content = readFileSync(file, "utf8");
   } catch {
     content = ""; // no log yet → empty report
   }

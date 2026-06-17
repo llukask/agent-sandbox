@@ -158,6 +158,7 @@ static.rust-lang.org        2  2026-06-17T10:02:00.000Z
 
 $ agent-sandbox egress --allowed    # hosts the sandbox actually reached
 $ agent-sandbox egress --json       # the aggregated summary as JSON
+$ agent-sandbox egress --clear      # wipe the log
 ```
 
 So the loop becomes: agent's request fails → `agent-sandbox egress` shows the
