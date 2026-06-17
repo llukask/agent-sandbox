@@ -22,7 +22,7 @@ import { dirname } from "node:path";
 import { parseAllowFile } from "./allowlist.ts";
 import type { Logger } from "./log.ts";
 
-function template(scope: string): string {
+function template(scope: string, body: string): string {
   return `# agent-sandbox network allowlist — ${scope}.
 # Host-controlled; the sandboxed agent cannot write it, so granting access
 # stays a deliberate, host-side action.
@@ -32,18 +32,22 @@ function template(scope: string): string {
 #
 #   example.com      exact host
 #   *.example.com    any subdomain of example.com
-`;
+${body}`;
 }
 
 /**
  * Create the allow-file (and its parent dir) with a documented template if it
  * does not exist. Never clobbers an existing file. The default project-file
  * dir must exist for its read-only guest mount to work.
+ *
+ * `body` is appended after the header — used to seed the user-level file with
+ * the default hosts so it becomes the editable source of truth. Omit it (the
+ * default empty body) for a project file that starts with no extra hosts.
  */
-export function ensureAllowFile(filePath: string, scope: string): void {
+export function ensureAllowFile(filePath: string, scope: string, body = ""): void {
   if (existsSync(filePath)) return;
   mkdirSync(dirname(filePath), { recursive: true });
-  writeFileSync(filePath, template(scope));
+  writeFileSync(filePath, template(scope, body));
 }
 
 export interface WatchOptions {

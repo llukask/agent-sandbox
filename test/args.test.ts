@@ -11,8 +11,8 @@ test("defaults: no flags means empty passthrough and falsey booleans", () => {
 });
 
 test("everything after -- is forwarded verbatim to claude, even claude's own flags", () => {
-  const a = parseArgs(["--network", "minimal", "--", "--dangerously-skip-permissions", "-p", "hi"]);
-  assert.equal(a.network, "minimal");
+  const a = parseArgs(["--memory", "8G", "--", "--dangerously-skip-permissions", "-p", "hi"]);
+  assert.equal(a.memory, "8G");
   assert.deepEqual(a.claudeArgs, ["--dangerously-skip-permissions", "-p", "hi"]);
 });
 

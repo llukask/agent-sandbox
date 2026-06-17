@@ -7,8 +7,6 @@
  */
 import { join, sep } from "node:path";
 import type { ParsedArgs } from "./args.ts";
-import type { NetworkMode } from "./network.ts";
-import { buildAllowedHosts } from "./network.ts";
 import type { MountConfigMode } from "./claudeHome.ts";
 import { resolvePaths } from "./paths.ts";
 
@@ -16,7 +14,11 @@ export interface ResolvedConfig {
   workspaceHostPath: string;
   memory: string;
   cpus: number;
-  networkMode: NetworkMode;
+  /**
+   * The static base of the egress allowlist: hosts from repeated
+   * `--allow-host`. Everything else comes from the watched allow-files (the
+   * user-level file is seeded with the Anthropic + dev hosts on first run).
+   */
   extraHosts: string[];
   allowedHosts: string[];
   mountConfig: MountConfigMode;
@@ -81,7 +83,6 @@ const DEFAULTS = {
   // need headroom to boot, so default generously.
   memory: "24G",
   cpus: 12,
-  network: "dev" as NetworkMode,
   mountConfig: "full" as MountConfigMode,
 } as const;
 
@@ -95,13 +96,6 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
 
   const cpus = parseCpus(args.cpus ?? env.AGENT_SANDBOX_CPUS);
 
-  const networkMode = parseEnum<NetworkMode>(
-    "network",
-    args.network ?? env.AGENT_SANDBOX_NETWORK,
-    ["minimal", "dev", "host-list"],
-    DEFAULTS.network,
-  );
-
   const mountConfig = parseEnum<MountConfigMode>(
     "mount-config",
     args.mountConfig ?? env.AGENT_SANDBOX_MOUNT_CONFIG,
@@ -114,7 +108,9 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
   const stateDir = stateDirOverride ?? xdg.stateDir;
 
   const extraHosts = args.allowHost;
-  const allowedHosts = buildAllowedHosts(networkMode, extraHosts);
+  // The base allowlist is just the --allow-host entries; the Anthropic/dev
+  // hosts live in the seeded user allow-file, not in a hard-coded mode.
+  const allowedHosts = [...new Set(extraHosts)];
 
   const { allowFile, allowConfigMountHostDir } = resolveAllowFile(
     workspaceHostPath,
@@ -136,7 +132,6 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     workspaceHostPath,
     memory,
     cpus,
-    networkMode,
     extraHosts,
     allowedHosts,
     mountConfig,

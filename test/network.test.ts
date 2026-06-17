@@ -1,33 +1,25 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildAllowedHosts,
+  defaultAllowFileBody,
   ANTHROPIC_HOSTS,
   DEV_HOSTS,
 } from "../src/network.ts";
+import { parseAllowFile } from "../src/allowlist.ts";
 
-// Guards: claude is useless without the Anthropic endpoints, so every
-// mode must include them — even host-list, where the user supplies extras.
-test("every mode includes the Anthropic core hosts", () => {
-  for (const mode of ["minimal", "dev", "host-list"] as const) {
-    const hosts = buildAllowedHosts(mode, []);
-    for (const h of ANTHROPIC_HOSTS) assert.ok(hosts.includes(h), `${mode} missing ${h}`);
-  }
+// The user-level allow-file is seeded with this body on first run, then becomes
+// the single source of truth — there are no network modes. So the body must
+// parse to exactly the Anthropic + dev hosts the old "dev" mode granted.
+test("the default allow-file body seeds the Anthropic and dev hosts", () => {
+  const hosts = parseAllowFile(defaultAllowFileBody());
+  for (const h of ANTHROPIC_HOSTS) assert.ok(hosts.includes(h), `missing ${h}`);
+  for (const h of DEV_HOSTS) assert.ok(hosts.includes(h), `missing ${h}`);
 });
 
-test("dev mode adds the package/registry hosts; minimal does not", () => {
-  const dev = buildAllowedHosts("dev", []);
-  const minimal = buildAllowedHosts("minimal", []);
-  for (const h of DEV_HOSTS) {
-    assert.ok(dev.includes(h), `dev missing ${h}`);
-    assert.ok(!minimal.includes(h), `minimal should not include ${h}`);
-  }
-});
-
-test("extra hosts are appended in every mode and de-duplicated", () => {
-  const hosts = buildAllowedHosts("minimal", ["example.com", "example.com"]);
-  assert.ok(hosts.includes("example.com"));
-  assert.equal(hosts.filter((h) => h === "example.com").length, 1);
-  // no duplicates overall
-  assert.equal(hosts.length, new Set(hosts).size);
+// Guard: the body is meant to be edited by hand, so it must carry explanatory
+// comments — in particular flagging that the Anthropic hosts are load-bearing.
+test("the default body documents the host groups", () => {
+  const body = defaultAllowFileBody();
+  assert.match(body, /#/, "expected explanatory comments");
+  assert.match(body, /anthropic/i);
 });

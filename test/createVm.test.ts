@@ -72,7 +72,8 @@ test("passes memory and cpus through to VM options", () => {
 // not gondolin's static allowedHosts.
 test("wires the dynamic allowlist gate into createHttpHooks", () => {
   const captured: CreateHttpHooksOptions[] = [];
-  buildVmOptions(cfg, plan, allowlist, deps(captured));
+  const al = createAllowlist(["api.anthropic.com"]);
+  buildVmOptions(cfg, plan, al, deps(captured));
   assert.equal(captured.length, 1);
   assert.equal(typeof captured[0].isIpAllowed, "function");
   assert.equal(captured[0].allowedHosts, undefined);

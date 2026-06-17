@@ -75,7 +75,6 @@ agent-sandbox [options] [-- <claude args>]
 
   --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
   --cpus <n>             VM virtual CPUs                       (default: 12)
-  --network <mode>       minimal | dev | host-list            (default: dev)
   --allow-host <host>    extra allowed egress host (repeatable)
   --mount-config <mode>  full | minimal                       (default: full)
   --image-rebuild        force rebuild of the guest image
@@ -96,15 +95,15 @@ let it skip permission prompts:
 $ agent-sandbox -- --dangerously-skip-permissions
 ```
 
-### Network modes
+### What's allowed by default
 
-| Mode        | Allowed hosts                                                        |
-| ----------- | -------------------------------------------------------------------- |
-| `minimal`   | Anthropic API + OAuth/console + statsig only                         |
-| `dev`       | `minimal` + npm, PyPI, GitHub (clone/install)            *(default)* |
-| `host-list` | `minimal` + whatever you pass via `--allow-host`                     |
-
-`--allow-host` adds hosts in any mode.
+There are no network "modes". Egress is governed entirely by the watched
+allow-files described below. On first run, the **user-level** allow-file is
+seeded with a sensible default set — the Anthropic endpoints (required for
+Claude Code to function) plus common dev hosts (npm, PyPI, GitHub) — as
+plain, commented entries. From then on that file is the single source of
+truth: edit it to add hosts, or delete the dev lines for a stricter default.
+`--allow-host <host>` adds extra hosts for a single run (handy for CI).
 
 ### Granting hosts at runtime (live allow-file)
 
@@ -114,11 +113,12 @@ sandbox immediately (new connections to a newly-allowed host succeed on
 retry). One host pattern per line; `#` comments; `*.example.com` matches
 subdomains.
 
-There are two watched allow-files, layered on top of the `--network` base:
+There are two watched allow-files, layered on top of any `--allow-host` base:
 
 - **User-level** (`<config-dir>/agent-sandbox/allowed-hosts`, e.g.
-  `~/.config/agent-sandbox/allowed-hosts`) — shared across every project.
-  It lives outside any workspace, so the guest can never see or write it.
+  `~/.config/agent-sandbox/allowed-hosts`) — shared across every project and
+  seeded with the default hosts on first run. It lives outside any workspace,
+  so the guest can never see or write it.
 - **Project-level** (`<workspace>/.agent-sandbox/allowed-hosts`) — specific to
   this project and travels with it.
 

@@ -16,7 +16,6 @@ test("defaults are applied when nothing is specified", () => {
   const c = resolve([]);
   assert.equal(c.memory, "24G");
   assert.equal(c.cpus, 12);
-  assert.equal(c.networkMode, "dev");
   assert.equal(c.mountConfig, "full");
   assert.equal(c.guestHome, "/root");
 });
@@ -34,11 +33,13 @@ test("derives host config paths from the home directory", () => {
   assert.equal(c.hostClaudeJson, "/home/lukas/.claude.json");
 });
 
-test("resolves the allowlist for the chosen mode plus extra hosts", () => {
-  const c = resolve(["--network", "minimal", "--allow-host", "x.dev"]);
-  assert.ok(c.allowedHosts.includes("api.anthropic.com"));
-  assert.ok(c.allowedHosts.includes("x.dev"));
-  assert.ok(!c.allowedHosts.includes("github.com"));
+// There are no network modes: the base allowlist is exactly the --allow-host
+// entries (de-duplicated). The Anthropic/dev hosts come from the seeded
+// user-level allow-file, not from config resolution.
+test("the allowlist base is the de-duplicated --allow-host entries", () => {
+  const c = resolve(["--allow-host", "x.dev", "--allow-host", "x.dev"]);
+  assert.deepEqual(c.allowedHosts, ["x.dev"]);
+  assert.ok(!c.allowedHosts.includes("api.anthropic.com"));
 });
 
 test("rejects mounting / or the home directory as workspace", () => {
@@ -50,10 +51,6 @@ test("rejects malformed memory and cpus", () => {
   assert.throws(() => resolve(["--memory", "2gigs"]), ConfigError);
   assert.throws(() => resolve(["--cpus", "0"]), ConfigError);
   assert.throws(() => resolve(["--cpus", "two"]), ConfigError);
-});
-
-test("rejects an unknown network mode", () => {
-  assert.throws(() => resolve(["--network", "wild"]), ConfigError);
 });
 
 test("default allow-file lives in the workspace and is masked read-only", () => {

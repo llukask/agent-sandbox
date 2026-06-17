@@ -17,6 +17,7 @@ import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
 import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
 import { watchAllowFile, ensureAllowFile } from "./allowlistWatch.ts";
+import { defaultAllowFileBody } from "./network.ts";
 import { parseImageOverlay, mergeOverlays, type ImageOverlay } from "./imageOverlay.ts";
 import { createLogger, type Logger } from "./log.ts";
 
@@ -31,8 +32,10 @@ so you don't have to log in again.
 Options:
   --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
   --cpus <n>             VM virtual CPUs                       (default: 12)
-  --network <mode>       minimal | dev | host-list            (default: dev)
-  --allow-host <host>    extra allowed egress host (repeatable)
+  --allow-host <host>    extra allowed egress host (repeatable). Egress is
+                         otherwise governed by the watched allow-files below;
+                         the user-level one is seeded with Anthropic + common
+                         dev hosts on first run and is yours to edit.
   --allow-file <path>    project allow-file to read + watch (must be outside
                          the workspace; default: <ws>/.agent-sandbox/allowed-hosts,
                          mounted read-only so the agent can't edit it)
@@ -102,12 +105,18 @@ async function main(argv: string[]): Promise<number> {
   }
 
   logger.debug(`workspace: ${cfg.workspaceHostPath}`);
-  logger.debug(`network ${cfg.networkMode} base: ${cfg.allowedHosts.join(", ")}`);
+  logger.debug(`allowlist base (--allow-host): ${cfg.allowedHosts.join(", ") || "(none)"}`);
 
-  // The live allowlist: static base (mode + --allow-host) plus two watched,
+  // The live allowlist: a small static base (--allow-host) plus two watched,
   // host-controlled files — a user-level one shared across projects and a
-  // per-project one in the workspace. Edits apply to new connections.
-  ensureAllowFile(cfg.userAllowFile, "user-level (applies to every project)");
+  // per-project one in the workspace. Edits apply to new connections. The
+  // user-level file is seeded with the default hosts on first run, so from
+  // then on it is the editable source of truth (no network modes).
+  ensureAllowFile(
+    cfg.userAllowFile,
+    "user-level (applies to every project)",
+    defaultAllowFileBody(),
+  );
   ensureAllowFile(cfg.allowFile, "project-level (this workspace)");
   logger.info(`network allowlist: edit ${cfg.userAllowFile} (user) or ${cfg.allowFile} (project) to grant hosts (applies live)`);
   const allowlist = createAllowlist(cfg.allowedHosts);

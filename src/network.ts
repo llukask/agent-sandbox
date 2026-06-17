@@ -1,16 +1,20 @@
 /**
- * Network egress policy.
+ * Network egress defaults.
  *
- * gondolin intercepts guest traffic transparently and only permits the
- * hosts we list. The translation from a coarse "mode" to a concrete host
- * allowlist lives here so it can be unit-tested without a VM.
+ * There are no network "modes". Egress is governed entirely by the watched
+ * allow-files (see allowlist.ts): a user-level file shared across projects and
+ * a per-project file. On first run the user-level file is seeded with the
+ * hosts below; from then on it is the single source of truth, and the user can
+ * freely add or remove hosts (e.g. drop the dev hosts for a stricter default).
+ *
+ * gondolin intercepts guest traffic transparently and only permits the hosts
+ * the allowlist matches.
  */
 
-export type NetworkMode = "minimal" | "dev" | "host-list";
-
 /**
- * Hosts Claude Code itself needs to function. Included in every mode —
- * omitting any of these breaks login, token refresh, or telemetry.
+ * Hosts Claude Code itself needs to function. Seeded into the user-level
+ * allow-file — omitting any of these breaks login, token refresh, or
+ * telemetry, so the seed comment flags them as load-bearing.
  */
 export const ANTHROPIC_HOSTS: readonly string[] = [
   "api.anthropic.com",
@@ -21,7 +25,8 @@ export const ANTHROPIC_HOSTS: readonly string[] = [
 
 /**
  * Hosts a coding agent typically needs to fetch dependencies, clone
- * repositories, and install tools.
+ * repositories, and install tools. Seeded into the user-level allow-file, but
+ * safe to remove for a tighter default.
  */
 export const DEV_HOSTS: readonly string[] = [
   "registry.npmjs.org",
@@ -33,20 +38,20 @@ export const DEV_HOSTS: readonly string[] = [
 ];
 
 /**
- * Build the resolved host allowlist for a network mode.
- *
- * `extraHosts` (from repeated `--allow-host`) are always appended, in any
- * mode, so a user can widen access without abandoning a preset. The result
- * is de-duplicated while preserving first-seen order.
+ * The body seeded into a fresh user-level allow-file: the default hosts as
+ * active (uncommented) entries, grouped with explanatory comments so the file
+ * is comfortable to hand-edit. The header (provenance/format) is added by
+ * ensureAllowFile; this is just the host block.
  */
-export function buildAllowedHosts(
-  mode: NetworkMode,
-  extraHosts: readonly string[] = [],
-): string[] {
-  const base = mode === "dev" ? [...ANTHROPIC_HOSTS, ...DEV_HOSTS] : [...ANTHROPIC_HOSTS];
-  return dedupe([...base, ...extraHosts]);
-}
-
-function dedupe(items: readonly string[]): string[] {
-  return [...new Set(items)];
+export function defaultAllowFileBody(): string {
+  return [
+    "# Anthropic endpoints — required for Claude Code to log in, refresh",
+    "# tokens, and reach the API. Removing these will break the agent.",
+    ...ANTHROPIC_HOSTS,
+    "",
+    "# Common development hosts — package registries and source hosting.",
+    "# Remove any you don't want this machine's sandboxes to reach.",
+    ...DEV_HOSTS,
+    "",
+  ].join("\n");
 }
