@@ -79,8 +79,8 @@ export async function runClaude(
 /**
  * Write host config files into the guest. claude runs as root and vm.fs
  * writes as root, so no ownership change is needed; we set the file mode for
- * hygiene (credentials should stay 0600). Directory mounts (e.g. full-mode
- * ~/.claude) are already live, so only the seedFiles need copying.
+ * hygiene (credentials should stay 0600). The sandbox ~/.claude directory is
+ * a live mount, so only the seedFiles (the sibling .claude.json) need copying.
  */
 async function seedConfig(vm: VM, _cfg: ResolvedConfig, plan: ClaudeMountPlan, log: Logger): Promise<void> {
   for (const spec of plan.seedFiles) {

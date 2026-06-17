@@ -16,7 +16,6 @@ test("defaults are applied when nothing is specified", () => {
   const c = resolve([]);
   assert.equal(c.memory, "24G");
   assert.equal(c.cpus, 12);
-  assert.equal(c.mountConfig, "full");
   assert.equal(c.guestHome, "/root");
 });
 
@@ -27,10 +26,18 @@ test("precedence: flags override env which overrides defaults", () => {
   assert.equal(c.cpus, 2); // env wins over default
 });
 
-test("derives host config paths from the home directory", () => {
+// The sandbox Claude home is isolated from the user's real ~/.claude: it lives
+// under the state dir (so it is shared across projects and survives runs),
+// never in the user's home.
+test("the sandbox claude home lives under the state dir, not in ~/.claude", () => {
   const c = resolve([]);
-  assert.equal(c.hostClaudeDir, "/home/lukas/.claude");
-  assert.equal(c.hostClaudeJson, "/home/lukas/.claude.json");
+  assert.equal(c.sandboxClaudeDir, "/home/lukas/.local/state/agent-sandbox/claude-home/.claude");
+  assert.equal(c.sandboxClaudeJson, "/home/lukas/.local/state/agent-sandbox/claude-home/.claude.json");
+});
+
+test("--state-dir relocates the sandbox claude home", () => {
+  const c = resolve(["--state-dir", "/custom/state"]);
+  assert.equal(c.sandboxClaudeDir, "/custom/state/claude-home/.claude");
 });
 
 // There are no network modes: the base allowlist is exactly the --allow-host

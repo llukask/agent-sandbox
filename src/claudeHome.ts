@@ -1,9 +1,16 @@
 /**
- * Plans how the host's Claude Code config is exposed inside the guest.
+ * Plans how the guest's Claude Code config is wired up.
+ *
+ * The guest does NOT use the user's real ~/.claude. Instead it has a dedicated
+ * sandbox Claude home — a host-side directory shared across all sandboxes/
+ * projects. It starts empty, so the agent logs in once inside the sandbox;
+ * because the directory is bound live, that login (and its later token
+ * refreshes) persists across runs without ever touching, or being polluted by,
+ * the host's own Claude config.
  *
  * Pure: produces a declarative plan (paths + modes) that createVm/runClaude
- * turn into real providers and vm.fs calls. Keeping it pure means the
- * minimal-vs-full logic is unit-testable without a VM or filesystem.
+ * turn into real providers and vm.fs calls, so it is unit-testable without a
+ * VM or filesystem.
  *
  * Two artifacts matter:
  *   - `~/.claude/`      a directory (credentials, settings, history, …)
@@ -13,8 +20,6 @@
  * handled out-of-band: seeded into the guest rootfs after boot and synced
  * back to the host before shutdown (see vm/runClaude.ts).
  */
-
-export type MountConfigMode = "full" | "minimal";
 
 /** A directory bound from the host into the guest via RealFSProvider. */
 export interface DirMount {
@@ -40,55 +45,33 @@ export interface ClaudeMountPlan {
 }
 
 export interface ClaudeHomeInput {
-  mode: MountConfigMode;
   guestHome: string;
-  /** host ~/.claude directory */
-  hostClaudeDir: string;
-  /** host ~/.claude.json file */
-  hostClaudeJson: string;
+  /** host directory holding the sandbox's own ~/.claude (shared, persistent) */
+  sandboxClaudeDir: string;
+  /** host file holding the sandbox's own ~/.claude.json */
+  sandboxClaudeJson: string;
 }
 
 const CONFIG_MODE = 0o600;
 
 export function buildClaudeMountPlan(input: ClaudeHomeInput): ClaudeMountPlan {
-  const { guestHome, hostClaudeDir, hostClaudeJson } = input;
+  const { guestHome, sandboxClaudeDir, sandboxClaudeJson } = input;
   const guestClaudeDir = `${guestHome}/.claude`;
   const guestClaudeJson = `${guestHome}/.claude.json`;
 
-  // The big config file is always seeded + synced (it holds the refreshed
-  // OAuth identity and project state), independent of mode.
+  // .claude.json holds the refreshed OAuth identity; it sits beside the mounted
+  // directory rather than inside it, so it is seeded + synced separately.
   const claudeJsonFile: FileSpec = {
     guestPath: guestClaudeJson,
-    hostPath: hostClaudeJson,
+    hostPath: sandboxClaudeJson,
     mode: CONFIG_MODE,
   };
 
-  if (input.mode === "full") {
-    // Bind the whole ~/.claude live: credentials refresh, history, and
-    // project state persist straight to the host as the host user.
-    return {
-      dirMounts: [{ guestPath: guestClaudeDir, hostPath: hostClaudeDir, readonly: false }],
-      seedFiles: [claudeJsonFile],
-      syncBack: [claudeJsonFile],
-    };
-  }
-
-  // Minimal: don't bind the host ~/.claude (keeps history/projects/plugins
-  // out of the sandbox). Seed only the auth + settings, and sync the
-  // refreshed credentials + identity back so the next run stays logged in.
-  const credentials: FileSpec = {
-    guestPath: `${guestClaudeDir}/.credentials.json`,
-    hostPath: `${hostClaudeDir}/.credentials.json`,
-    mode: CONFIG_MODE,
-  };
-  const settings: FileSpec = {
-    guestPath: `${guestClaudeDir}/settings.json`,
-    hostPath: `${hostClaudeDir}/settings.json`,
-    mode: 0o644,
-  };
+  // Bind the sandbox ~/.claude live: the in-sandbox login and its credential
+  // refreshes persist straight to the host-side sandbox home as the host user.
   return {
-    dirMounts: [],
-    seedFiles: [credentials, settings, claudeJsonFile],
-    syncBack: [credentials, claudeJsonFile],
+    dirMounts: [{ guestPath: guestClaudeDir, hostPath: sandboxClaudeDir, readonly: false }],
+    seedFiles: [claudeJsonFile],
+    syncBack: [claudeJsonFile],
   };
 }

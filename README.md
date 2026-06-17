@@ -23,8 +23,10 @@ filesystem and network access are mediated by gondolin:
 
 - **Workspace only.** The current directory is mounted read-write at
   `/workspace`; nothing else on the host is visible to the agent.
-- **No re-login.** Your `~/.claude` config and `~/.claude.json` are mounted /
-  seeded into the guest, so the existing OAuth session is reused.
+- **Isolated Claude home.** The sandbox has its own `~/.claude` (a host-side
+  directory under the state dir, shared across projects) — *not* your real
+  one. Log in once inside a sandbox and that session is reused by every later
+  run, while your host `~/.claude` is never read or written.
 - **Network allowlist.** Guest egress is limited to an allowlist (Anthropic
   endpoints by default, plus common dev hosts).
 - **No permission headaches.** gondolin serves mounts from the host process,
@@ -76,7 +78,6 @@ agent-sandbox [options] [-- <claude args>]
   --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
   --cpus <n>             VM virtual CPUs                       (default: 12)
   --allow-host <host>    extra allowed egress host (repeatable)
-  --mount-config <mode>  full | minimal                       (default: full)
   --image-rebuild        force rebuild of the guest image
   --allow-file <path>    project allow-file to read + watch (outside the workspace)
   --user-allow-file <p>  user-level allow-file shared across projects
@@ -138,17 +139,23 @@ host-only files (e.g. a shared or CI allowlist). Both must be **outside** the
 workspace — agent-sandbox refuses an in-workspace path, since the agent could
 otherwise rewrite it through the read-write workspace mount.
 
-### Config mount modes
+### The sandbox Claude home
 
-- `full` *(default)*: the whole `~/.claude` is bound live (history, projects,
-  plugins shared with the host); `~/.claude.json` is seeded and synced back.
-- `minimal`: only credentials + settings are seeded; host history/projects
-  stay out of the sandbox. The refreshed OAuth token is synced back so the
-  next run stays logged in.
+The sandbox does **not** use your real `~/.claude`. It has a dedicated Claude
+home on the host — `<state-dir>/claude-home/` (e.g.
+`~/.local/state/agent-sandbox/claude-home/`) — bound in as the guest's
+`~/.claude`, and shared across every project/sandbox on this machine.
 
-> **Note (full mode):** host `settings.json` may reference loopback MCP
-> servers or a statusline script that don't exist inside the VM; those
-> features will error there. Use `minimal` to avoid that.
+It starts empty, so the first run drops you at a `claude` login; the
+credentials persist into that directory and are reused by every later run. Two
+consequences worth knowing:
+
+- Your host `~/.claude` and `~/.claude.json` are never read or written, so a
+  sandbox can't corrupt your real config, history, or settings — and host-only
+  `settings.json` references (loopback MCP servers, a statusline script) never
+  leak into the VM to error there.
+- Conversely, the sandbox does not inherit your host history, projects, or
+  plugins. To reset the sandbox identity entirely, delete `claude-home/`.
 
 ## How it works
 
@@ -157,10 +164,11 @@ otherwise rewrite it through the read-write workspace mount.
    Claude Code, git, and ripgrep into a `node:22-bookworm-slim` image (no root
    needed), then gondolin turns it into VM assets with the kernel from Alpine's
    `linux-virt`.
-2. The VM boots with `/workspace` → your cwd and `~/.claude` mounted in.
-3. `~/.claude.json` is written into the guest after boot and read back before
-   shutdown (gondolin mounts are directory-scoped, so the single file is
-   handled via the guest FS API).
+2. The VM boots with `/workspace` → your cwd, and the sandbox Claude home
+   (`<state-dir>/claude-home/.claude`) → the guest's `~/.claude`.
+3. The sandbox `.claude.json` is written into the guest after boot and read
+   back before shutdown (gondolin mounts are directory-scoped, so the single
+   file is handled via the guest FS API).
 4. `claude` runs as root in the guest (gondolin's FUSE mount is root-only) with
    `IS_SANDBOX=1` (so `--dangerously-skip-permissions` is allowed) and
    `NODE_EXTRA_CA_CERTS` pointed at gondolin's MITM CA so TLS to the Anthropic

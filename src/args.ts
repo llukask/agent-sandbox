@@ -12,7 +12,6 @@ export interface ParsedArgs {
   memory?: string;
   cpus?: string;
   allowHost: string[];
-  mountConfig?: string;
   imageRebuild: boolean;
   workspace?: string;
   allowFile?: string;
@@ -41,7 +40,6 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
         memory: { type: "string" },
         cpus: { type: "string" },
         "allow-host": { type: "string", multiple: true },
-        "mount-config": { type: "string" },
         "image-rebuild": { type: "boolean" },
         workspace: { type: "string" },
         "allow-file": { type: "string" },
@@ -61,7 +59,6 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     memory: v.memory,
     cpus: v.cpus,
     allowHost: (v["allow-host"] as string[] | undefined) ?? [],
-    mountConfig: v["mount-config"],
     imageRebuild: v["image-rebuild"] ?? false,
     workspace: v.workspace,
     allowFile: v["allow-file"],

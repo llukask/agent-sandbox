@@ -22,10 +22,10 @@ test("--allow-host is repeatable", () => {
 });
 
 test("collects scalar flags and the -v short form", () => {
-  const a = parseArgs(["--memory", "4G", "--cpus", "8", "--mount-config", "minimal", "-v"]);
+  const a = parseArgs(["--memory", "4G", "--cpus", "8", "--state-dir", "/s", "-v"]);
   assert.equal(a.memory, "4G");
   assert.equal(a.cpus, "8");
-  assert.equal(a.mountConfig, "minimal");
+  assert.equal(a.stateDir, "/s");
   assert.equal(a.verbose, true);
 });
 

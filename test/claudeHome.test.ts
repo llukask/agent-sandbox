@@ -4,37 +4,38 @@ import { buildClaudeMountPlan } from "../src/claudeHome.ts";
 
 const input = {
   guestHome: "/root",
-  hostClaudeDir: "/home/lukas/.claude",
-  hostClaudeJson: "/home/lukas/.claude.json",
+  sandboxClaudeDir: "/state/agent-sandbox/claude-home/.claude",
+  sandboxClaudeJson: "/state/agent-sandbox/claude-home/.claude.json",
 } as const;
 
-test("full mode binds the whole ~/.claude live and seeds/syncs .claude.json", () => {
-  const plan = buildClaudeMountPlan({ ...input, mode: "full" });
+// One mode only: the guest's ~/.claude is a dedicated, host-side sandbox home
+// (shared across projects), never the user's real ~/.claude. It is bound live
+// so a one-time login inside the sandbox persists across runs.
+test("binds the shared sandbox .claude dir live and seeds/syncs .claude.json", () => {
+  const plan = buildClaudeMountPlan(input);
   assert.deepEqual(plan.dirMounts, [
-    { guestPath: "/root/.claude", hostPath: "/home/lukas/.claude", readonly: false },
+    {
+      guestPath: "/root/.claude",
+      hostPath: "/state/agent-sandbox/claude-home/.claude",
+      readonly: false,
+    },
   ]);
-  const json = { guestPath: "/root/.claude.json", hostPath: "/home/lukas/.claude.json", mode: 0o600 };
+  const json = {
+    guestPath: "/root/.claude.json",
+    hostPath: "/state/agent-sandbox/claude-home/.claude.json",
+    mode: 0o600,
+  };
   assert.deepEqual(plan.seedFiles, [json]);
   assert.deepEqual(plan.syncBack, [json]);
 });
 
-test("minimal mode mounts no host dir, seeds only auth + settings", () => {
-  const plan = buildClaudeMountPlan({ ...input, mode: "minimal" });
-  assert.equal(plan.dirMounts.length, 0);
-  const seeded = plan.seedFiles.map((f) => f.guestPath);
-  assert.deepEqual(seeded.sort(), [
-    "/root/.claude.json",
-    "/root/.claude/.credentials.json",
-    "/root/.claude/settings.json",
-  ].sort());
-});
-
-// Guard: credentials must round-trip so OAuth refresh isn't lost each run,
-// but transient settings need not be written back.
-test("minimal mode syncs back credentials and .claude.json but not settings", () => {
-  const plan = buildClaudeMountPlan({ ...input, mode: "minimal" });
-  const back = plan.syncBack.map((f) => f.guestPath);
-  assert.ok(back.includes("/root/.claude/.credentials.json"));
-  assert.ok(back.includes("/root/.claude.json"));
-  assert.ok(!back.includes("/root/.claude/settings.json"));
+// Guard: .claude.json must round-trip (it carries the refreshed OAuth identity),
+// since RealFSProvider can only mount the directory, not the sibling file.
+test("the .claude.json file is both seeded and synced back", () => {
+  const plan = buildClaudeMountPlan(input);
+  assert.equal(plan.seedFiles.length, 1);
+  assert.deepEqual(
+    plan.seedFiles.map((f) => f.guestPath),
+    plan.syncBack.map((f) => f.guestPath),
+  );
 });

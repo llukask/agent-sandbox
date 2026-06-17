@@ -6,7 +6,7 @@
  * interesting logic lives in the unit-tested modules; this file is the
  * integration seam exercised by the e2e tests.
  */
-import { realpathSync, readFileSync } from "node:fs";
+import { realpathSync, readFileSync, mkdirSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs, ArgError } from "./args.ts";
@@ -26,8 +26,9 @@ const HELP = `agent-sandbox — run Claude Code inside a local microVM
 Usage: agent-sandbox [options] [-- <claude args>]
 
 The current directory is mounted read-write into the VM as /workspace and
-becomes the agent's working directory. Your host Claude config is mounted in
-so you don't have to log in again.
+becomes the agent's working directory. The sandbox has its own Claude home
+(isolated from your real ~/.claude); log in once inside it and that login is
+reused by every later run.
 
 Options:
   --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
@@ -41,7 +42,6 @@ Options:
                          mounted read-only so the agent can't edit it)
   --user-allow-file <p>  user-level allow-file shared across projects, watched
                          (default: <config-dir>/agent-sandbox/allowed-hosts)
-  --mount-config <mode>  full | minimal                       (default: full)
   --image-rebuild        force rebuild of the guest image
   --workspace <path>     directory to mount instead of the cwd
   --state-dir <path>     override the image cache location
@@ -93,10 +93,9 @@ async function main(argv: string[]): Promise<number> {
 
   const logger = createLogger(cfg.verbose);
   const plan = buildClaudeMountPlan({
-    mode: cfg.mountConfig,
     guestHome: cfg.guestHome,
-    hostClaudeDir: cfg.hostClaudeDir,
-    hostClaudeJson: cfg.hostClaudeJson,
+    sandboxClaudeDir: cfg.sandboxClaudeDir,
+    sandboxClaudeJson: cfg.sandboxClaudeJson,
   });
 
   if (cfg.printConfig) {
@@ -106,6 +105,12 @@ async function main(argv: string[]): Promise<number> {
 
   logger.debug(`workspace: ${cfg.workspaceHostPath}`);
   logger.debug(`allowlist base (--allow-host): ${cfg.allowedHosts.join(", ") || "(none)"}`);
+
+  // The sandbox's Claude home is bound live, so it must exist on the host
+  // before the VM mounts it. It starts empty: the first run prompts a login
+  // inside the sandbox, which then persists here and is reused on later runs.
+  mkdirSync(cfg.sandboxClaudeDir, { recursive: true });
+  logger.debug(`sandbox claude home: ${cfg.sandboxClaudeDir}`);
 
   // The live allowlist: a small static base (--allow-host) plus two watched,
   // host-controlled files — a user-level one shared across projects and a

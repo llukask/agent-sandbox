@@ -7,7 +7,6 @@
  */
 import { join, sep } from "node:path";
 import type { ParsedArgs } from "./args.ts";
-import type { MountConfigMode } from "./claudeHome.ts";
 import { resolvePaths } from "./paths.ts";
 
 export interface ResolvedConfig {
@@ -21,7 +20,6 @@ export interface ResolvedConfig {
    */
   extraHosts: string[];
   allowedHosts: string[];
-  mountConfig: MountConfigMode;
   imageRebuild: boolean;
   /**
    * Guest home directory. Claude runs as root in the guest (gondolin's FUSE
@@ -33,8 +31,14 @@ export interface ResolvedConfig {
   printConfig: boolean;
   verbose: boolean;
   claudeArgs: string[];
-  hostClaudeDir: string;
-  hostClaudeJson: string;
+  /**
+   * Host directory bound into the guest as ~/.claude. This is the sandbox's
+   * own Claude home (under the state dir), shared across projects and isolated
+   * from the user's real ~/.claude — see claudeHome.ts.
+   */
+  sandboxClaudeDir: string;
+  /** host file synced to/from the guest's ~/.claude.json (in the sandbox home) */
+  sandboxClaudeJson: string;
   /** host path of the per-project live allow-file the host reads + watches */
   allowFile: string;
   /**
@@ -83,7 +87,6 @@ const DEFAULTS = {
   // need headroom to boot, so default generously.
   memory: "24G",
   cpus: 12,
-  mountConfig: "full" as MountConfigMode,
 } as const;
 
 export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
@@ -96,16 +99,14 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
 
   const cpus = parseCpus(args.cpus ?? env.AGENT_SANDBOX_CPUS);
 
-  const mountConfig = parseEnum<MountConfigMode>(
-    "mount-config",
-    args.mountConfig ?? env.AGENT_SANDBOX_MOUNT_CONFIG,
-    ["full", "minimal"],
-    DEFAULTS.mountConfig,
-  );
-
   const stateDirOverride = args.stateDir ?? env.AGENT_SANDBOX_STATE_DIR;
   const xdg = resolvePaths(env, homedir);
   const stateDir = stateDirOverride ?? xdg.stateDir;
+
+  // The sandbox's own Claude home, isolated from the user's real ~/.claude and
+  // shared across every project. Lives under the state dir so it survives runs
+  // (a one-time in-sandbox login is reused) and follows --state-dir overrides.
+  const sandboxHome = join(stateDir, "claude-home");
 
   const extraHosts = args.allowHost;
   // The base allowlist is just the --allow-host entries; the Anthropic/dev
@@ -134,7 +135,6 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     cpus,
     extraHosts,
     allowedHosts,
-    mountConfig,
     imageRebuild: args.imageRebuild,
     guestHome: GUEST_HOME,
     stateDir,
@@ -142,8 +142,8 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     printConfig: args.printConfig,
     verbose: args.verbose,
     claudeArgs: args.claudeArgs,
-    hostClaudeDir: join(homedir, ".claude"),
-    hostClaudeJson: join(homedir, ".claude.json"),
+    sandboxClaudeDir: join(sandboxHome, ".claude"),
+    sandboxClaudeJson: join(sandboxHome, ".claude.json"),
     allowFile,
     userAllowFile,
     allowConfigMountHostDir,
@@ -231,17 +231,4 @@ function parseCpus(raw: string | undefined): number {
     throw new ConfigError(`invalid --cpus "${raw}" (expected a positive integer)`);
   }
   return n;
-}
-
-function parseEnum<T extends string>(
-  name: string,
-  raw: string | undefined,
-  allowed: readonly T[],
-  fallback: T,
-): T {
-  if (raw === undefined) return fallback;
-  if (!(allowed as readonly string[]).includes(raw)) {
-    throw new ConfigError(`invalid --${name} "${raw}" (expected one of: ${allowed.join(", ")})`);
-  }
-  return raw as T;
 }

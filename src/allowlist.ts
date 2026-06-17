@@ -1,6 +1,6 @@
 /**
- * A live network allowlist: a static base (from --network / --allow-host)
- * plus a mutable set loaded from a watched file in the workspace. The
+ * A live network allowlist: a static base (from --allow-host) plus a mutable
+ * set loaded from watched allow-files. The
  * connection gate (`isIpAllowed`) reads the current union on every check, so
  * file edits take effect for subsequent connections without restarting.
  *
