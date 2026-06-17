@@ -12,6 +12,14 @@ import { parseArgs } from "../src/args.ts";
 import { buildClaudeMountPlan } from "../src/claudeHome.ts";
 import { createAllowlist } from "../src/allowlist.ts";
 
+const info = (hostname: string): HttpIpAllowInfo => ({
+  hostname,
+  ip: "1.2.3.4",
+  family: 4,
+  port: 443,
+  protocol: "https",
+});
+
 // A provider stub that records its host path and whether it was wrapped RO.
 function fakeProvider(hostPath: string): VirtualProvider {
   return { __hostPath: hostPath, __ro: false } as unknown as VirtualProvider;
@@ -76,7 +84,24 @@ test("wires the dynamic allowlist gate into createHttpHooks", () => {
   assert.equal(captured.length, 1);
   assert.equal(typeof captured[0].isIpAllowed, "function");
   assert.equal(captured[0].allowedHosts, undefined);
-  const info = (hostname: string): HttpIpAllowInfo => ({ hostname, ip: "1.2.3.4", family: 4, port: 443, protocol: "https" });
   assert.equal(captured[0].isIpAllowed!(info("api.anthropic.com")), true);
   assert.equal(captured[0].isIpAllowed!(info("evil.example")), false);
+});
+
+// Every decision flows to recordEgress (cli wires it to the JSONL egress log)
+// with the allow/deny verdict, so denied hosts can be diagnosed afterwards.
+test("the gate reports each egress decision to recordEgress", () => {
+  const captured: CreateHttpHooksOptions[] = [];
+  const seen: { hostname: string; allowed: boolean }[] = [];
+  const d = deps(captured);
+  d.recordEgress = (i, allowed) => seen.push({ hostname: i.hostname, allowed });
+  const al = createAllowlist(["api.anthropic.com"]);
+  buildVmOptions(cfg, plan, al, d);
+  const gate = captured[0].isIpAllowed!;
+  gate(info("api.anthropic.com"));
+  gate(info("evil.example"));
+  assert.deepEqual(seen, [
+    { hostname: "api.anthropic.com", allowed: true },
+    { hostname: "evil.example", allowed: false },
+  ]);
 });

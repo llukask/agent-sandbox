@@ -139,6 +139,32 @@ host-only files (e.g. a shared or CI allowlist). Both must be **outside** the
 workspace — agent-sandbox refuses an in-workspace path, since the agent could
 otherwise rewrite it through the read-write workspace mount.
 
+### Diagnosing blocked hosts (egress log)
+
+When step 1 above happens, the failure surfaces *inside* the guest, so it's
+not always obvious which host was blocked. Every egress decision is therefore
+recorded to a structured JSON Lines log at `<state-dir>/egress.jsonl` (e.g.
+`~/.local/state/agent-sandbox/egress.jsonl`) — both denied and allowed hosts,
+each with a timestamp, port, protocol, and the workspace that made the
+request. Nothing is written to your terminal.
+
+Review it with the `egress` subcommand:
+
+```console
+$ agent-sandbox egress              # hosts that were DENIED, by recency
+HOST                  DENIALS  LAST SEEN (UTC)
+crates.io                   1  2026-06-17T10:05:00.000Z
+static.rust-lang.org        2  2026-06-17T10:02:00.000Z
+
+$ agent-sandbox egress --allowed    # hosts the sandbox actually reached
+$ agent-sandbox egress --json       # the aggregated summary as JSON
+```
+
+So the loop becomes: agent's request fails → `agent-sandbox egress` shows the
+blocked host → add it to an allow-file → it applies live. The log aggregates
+across projects (each entry records its workspace) and spans runs; it is
+append-only and not rotated yet.
+
 ### The sandbox Claude home
 
 The sandbox does **not** use your real `~/.claude`. It has a dedicated Claude

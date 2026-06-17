@@ -7,10 +7,10 @@
  * integration seam exercised by the e2e tests.
  */
 import { realpathSync, readFileSync, mkdirSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
+import { resolve as resolvePath, join } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs, ArgError } from "./args.ts";
-import { resolveConfig, ConfigError, type ResolvedConfig } from "./config.ts";
+import { resolveConfig, ConfigError, EGRESS_LOG, type ResolvedConfig } from "./config.ts";
 import { buildClaudeMountPlan } from "./claudeHome.ts";
 import { ensureImage, defaultDeps as ensureImageDeps, DependencyError } from "./image/ensureImage.ts";
 import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
@@ -18,12 +18,21 @@ import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
 import { watchAllowFile, ensureAllowFile } from "./allowlistWatch.ts";
 import { defaultAllowFileBody } from "./network.ts";
+import { resolvePaths } from "./paths.ts";
+import {
+  createEgressRecorder,
+  parseEgressLog,
+  summarizeHosts,
+  renderReport,
+  type EgressDecision,
+} from "./egressLog.ts";
 import { parseImageOverlay, mergeOverlays, type ImageOverlay } from "./imageOverlay.ts";
 import { createLogger, type Logger } from "./log.ts";
 
 const HELP = `agent-sandbox — run Claude Code inside a local microVM
 
 Usage: agent-sandbox [options] [-- <claude args>]
+       agent-sandbox egress [--allowed] [--json]   review logged egress
 
 The current directory is mounted read-write into the VM as /workspace and
 becomes the agent's working directory. The sandbox has its own Claude home
@@ -51,9 +60,32 @@ Options:
 
 Anything after -- is forwarded verbatim to claude, e.g.:
   agent-sandbox -- --dangerously-skip-permissions
+
+Subcommand:
+  egress                 show hosts the sandbox denied (the usual cause of a
+                         failed request); --allowed shows reached hosts
+                         instead, --json emits the raw summary.
+`;
+
+const EGRESS_HELP = `agent-sandbox egress — review logged egress decisions
+
+Usage: agent-sandbox egress [--allowed] [--json] [--state-dir <path>]
+
+By default lists the hosts the sandbox blocked, aggregated by host with a
+count and last-seen time, most recent first. Add a denied host to an
+allow-file to permit it.
+
+  --allowed              list allowed (reached) hosts instead of denied
+  --json                 emit the summary as JSON
+  --state-dir <path>     read the log from this state dir (default: XDG)
+  -h, --help             show this help
 `;
 
 async function main(argv: string[]): Promise<number> {
+  // The only subcommand. Everything else is the default "run a sandbox" flow;
+  // claude's own args live after `--`, so a leading bare word is ours.
+  if (argv[0] === "egress") return runEgressCommand(argv.slice(1));
+
   let args;
   try {
     args = parseArgs(argv);
@@ -153,13 +185,58 @@ async function main(argv: string[]): Promise<number> {
   }
 
   logger.debug("starting microVM…");
-  const vm = await createVm(cfg, plan, allowlist, guestDir, defaultCreateVmDeps());
+  // Record every egress decision to the JSONL log so denials (and reached
+  // hosts) can be reviewed afterwards via `agent-sandbox egress`.
+  const vmDeps = defaultCreateVmDeps();
+  vmDeps.recordEgress = createEgressRecorder(cfg.egressLogFile, cfg.workspaceHostPath);
+  logger.debug(`egress log: ${cfg.egressLogFile}`);
+  const vm = await createVm(cfg, plan, allowlist, guestDir, vmDeps);
   try {
     return await runClaude(vm, cfg, plan, { logger, hostEnv: process.env });
   } finally {
     for (const stop of stopWatchers) stop();
     await vm.close();
   }
+}
+
+/**
+ * `agent-sandbox egress`: print the hosts the sandbox denied (or, with
+ * --allowed, the hosts it reached), aggregated from the JSONL egress log. Read
+ * only and independent of any workspace, so it runs from anywhere; it resolves
+ * the state dir the same way the main flow does (flag > env > XDG).
+ */
+function runEgressCommand(argv: readonly string[]): number {
+  let decision: EgressDecision = "deny";
+  let json = false;
+  let stateDirOverride: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--allowed") decision = "allow";
+    else if (a === "--json") json = true;
+    else if (a === "--state-dir") stateDirOverride = argv[++i];
+    else if (a === "-h" || a === "--help") {
+      process.stdout.write(EGRESS_HELP);
+      return 0;
+    } else {
+      process.stderr.write(`agent-sandbox egress: unexpected argument "${a}"\n\n${EGRESS_HELP}`);
+      return 2;
+    }
+  }
+
+  const home = process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir();
+  const stateDir =
+    stateDirOverride ?? process.env.AGENT_SANDBOX_STATE_DIR ?? resolvePaths(process.env, home).stateDir;
+
+  let content: string;
+  try {
+    content = readFileSync(join(stateDir, EGRESS_LOG), "utf8");
+  } catch {
+    content = ""; // no log yet → empty report
+  }
+  const summary = summarizeHosts(parseEgressLog(content), decision);
+  const body = json ? JSON.stringify(summary, null, 2) : renderReport(summary, decision);
+  process.stdout.write(body + "\n");
+  return 0;
 }
 
 /**

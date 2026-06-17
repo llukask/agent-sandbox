@@ -12,6 +12,7 @@ import {
   createHttpHooks as realCreateHttpHooks,
   type VMOptions,
   type VirtualProvider,
+  type HttpIpAllowInfo,
 } from "@earendil-works/gondolin";
 import type { ResolvedConfig } from "../config.ts";
 import type { ClaudeMountPlan } from "../claudeHome.ts";
@@ -28,6 +29,11 @@ export interface CreateVmDeps {
   createHttpHooks: typeof realCreateHttpHooks;
   /** sets GONDOLIN_GUEST_DIR so VM.create uses our custom image */
   setGuestDir: (dir: string) => void;
+  /**
+   * Records each egress decision for diagnostics (default: no-op). cli.ts
+   * wires this to the JSONL egress log; see egressLog.ts.
+   */
+  recordEgress?: (info: HttpIpAllowInfo, allowed: boolean) => void;
 }
 
 export function defaultCreateVmDeps(): CreateVmDeps {
@@ -63,8 +69,15 @@ export function buildVmOptions(
   }
 
   // We own the connection gate (isIpAllowed) so the allowlist can change at
-  // runtime; gondolin's allowedHosts can only narrow and is left unset.
-  const { httpHooks } = deps.createHttpHooks({ isIpAllowed: allowlist.isIpAllowed });
+  // runtime; gondolin's allowedHosts can only narrow and is left unset. The
+  // gate also records each decision to the egress log for later diagnosis.
+  const record = deps.recordEgress;
+  const isIpAllowed = (info: HttpIpAllowInfo): boolean => {
+    const allowed = allowlist.isIpAllowed(info);
+    record?.(info, allowed);
+    return allowed;
+  };
+  const { httpHooks } = deps.createHttpHooks({ isIpAllowed });
 
   return {
     vfs: { mounts },

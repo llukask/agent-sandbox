@@ -40,6 +40,11 @@ test("--state-dir relocates the sandbox claude home", () => {
   assert.equal(c.sandboxClaudeDir, "/custom/state/claude-home/.claude");
 });
 
+test("the egress log lives under the state dir as jsonl", () => {
+  assert.equal(resolve([]).egressLogFile, "/home/lukas/.local/state/agent-sandbox/egress.jsonl");
+  assert.equal(resolve(["--state-dir", "/s"]).egressLogFile, "/s/egress.jsonl");
+});
+
 // There are no network modes: the base allowlist is exactly the --allow-host
 // entries (de-duplicated). The Anthropic/dev hosts come from the seeded
 // user-level allow-file, not from config resolution.

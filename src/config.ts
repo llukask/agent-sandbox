@@ -56,6 +56,8 @@ export interface ResolvedConfig {
   allowConfigMountHostDir?: string;
   /** host paths of the image-overlay files to read (user, then project) */
   imageOverlayFiles: string[];
+  /** JSONL file (under the state dir) the connection gate records egress to */
+  egressLogFile: string;
 }
 
 export interface ConfigInputs {
@@ -75,6 +77,8 @@ export const ALLOW_DIR = ".agent-sandbox";
 export const ALLOW_FILE = "allowed-hosts";
 /** Image-overlay filename (in the config dir and/or the project's ALLOW_DIR). */
 export const IMAGE_FILE = "image.json";
+/** Structured egress-decision log, under the state dir (see egressLog.ts). */
+export const EGRESS_LOG = "egress.jsonl";
 
 /** Guest home; claude runs as root since the FUSE mount is root-only. */
 const GUEST_HOME = "/root";
@@ -148,6 +152,7 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     userAllowFile,
     allowConfigMountHostDir,
     imageOverlayFiles,
+    egressLogFile: join(stateDir, EGRESS_LOG),
   };
 }
 
