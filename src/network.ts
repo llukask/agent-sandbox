@@ -19,6 +19,7 @@
 export const ANTHROPIC_HOSTS: readonly string[] = [
   "api.anthropic.com",
   "console.anthropic.com",
+  "platform.claude.com",
   "statsig.anthropic.com",
   "claude.ai",
 ];
