@@ -4,7 +4,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BuildConfig, BuildResult } from "@earendil-works/gondolin";
-import { ensureImage, type EnsureImageDeps } from "../src/image/ensureImage.ts";
+import {
+  ensureImage,
+  missingBuildDependencies,
+  DependencyError,
+  REQUIRED_BUILD_COMMANDS,
+  type EnsureImageDeps,
+} from "../src/image/ensureImage.ts";
 import { resolveConfig } from "../src/config.ts";
 import { parseArgs } from "../src/args.ts";
 import { createLogger } from "../src/log.ts";
@@ -30,6 +36,7 @@ function countingDeps(): Recorder {
   const deps: EnsureImageDeps = {
     gondolinVersion: "test-1",
     logger: createLogger(false),
+    commandExists: () => true,
     dockerBuild: (dockerfile, tag) => {
       dockerBuilds.push({ dockerfile, tag });
     },
@@ -43,6 +50,35 @@ function countingDeps(): Recorder {
   };
   return { deps, builds, dockerBuilds };
 }
+
+test("missingBuildDependencies reports exactly the absent commands", () => {
+  const present = new Set(["docker", "lz4"]);
+  const missing = missingBuildDependencies((cmd) => present.has(cmd));
+  // Every required command not in `present` should be reported, and nothing else.
+  assert.ok(missing.length > 0);
+  for (const cmd of missing) assert.ok(REQUIRED_BUILD_COMMANDS.includes(cmd));
+  assert.ok(!missing.includes("docker"));
+  assert.deepEqual(missing, REQUIRED_BUILD_COMMANDS.filter((c) => !present.has(c)));
+});
+
+// Guard: a multi-minute build must not start (and must not bury the cause in a
+// raw ENOENT from docker) when a required tool is absent.
+test("ensureImage fails fast with a named tool before building", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const { deps, dockerBuilds, builds } = countingDeps();
+    deps.commandExists = (cmd) => cmd !== "docker"; // docker unavailable
+    await assert.rejects(ensureImage(makeCfg(dir), {}, deps), (err: Error) => {
+      assert.ok(err instanceof DependencyError);
+      assert.match(err.message, /docker/);
+      return true;
+    });
+    assert.equal(dockerBuilds.length, 0);
+    assert.equal(builds.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("builds on first run, then reuses the cached image", async () => {
   const dir = mkdtempSync(join(tmpdir(), "as-img-"));

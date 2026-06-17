@@ -11,7 +11,7 @@
  * an image.json overlay changes the Dockerfile and thus rebuilds.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   buildAssets as realBuildAssets,
@@ -30,10 +30,36 @@ export interface EnsureImageDeps {
   dockerBuild: (dockerfile: string, tag: string, verbose: boolean) => void;
   /** the (slow) gondolin asset builder — injected for testing */
   buildAssets: typeof realBuildAssets;
+  /** true if `command` is an executable on PATH — injected for testing */
+  commandExists: (command: string) => boolean;
   /** a string that changes when gondolin changes (cache-busts on upgrade) */
   gondolinVersion: string;
   logger: Logger;
 }
+
+/**
+ * External executables the image build shells out to: `docker` bakes the base
+ * image (stage 1) and gondolin packs it into VM assets with `lz4`, `cpio`, and
+ * `mkfs.ext4` (stage 2). Missing any of these only surfaces as a cryptic
+ * mid-build ENOENT, so we check up front.
+ */
+export const REQUIRED_BUILD_COMMANDS: readonly string[] = [
+  "docker",
+  "lz4",
+  "cpio",
+  "mkfs.ext4",
+];
+
+/** Required build commands not found by `exists`, in declaration order. */
+export function missingBuildDependencies(
+  exists: (command: string) => boolean,
+  required: readonly string[] = REQUIRED_BUILD_COMMANDS,
+): string[] {
+  return required.filter((command) => !exists(command));
+}
+
+/** A required external build tool is absent. Reported cleanly, not as a crash. */
+export class DependencyError extends Error {}
 
 export interface EnsureImageResult {
   guestDir: string;
@@ -48,9 +74,23 @@ export function defaultDeps(logger: Logger): EnsureImageDeps {
   return {
     dockerBuild: defaultDockerBuild,
     buildAssets: realBuildAssets,
+    commandExists: commandOnPath,
     gondolinVersion: getAssetVersion(),
     logger,
   };
+}
+
+/** True if `command` resolves to an executable file on any PATH entry. */
+function commandOnPath(command: string): boolean {
+  const dirs = (process.env.PATH ?? "").split(":").filter((d) => d.length > 0);
+  return dirs.some((dir) => {
+    try {
+      accessSync(join(dir, command), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Run `docker build` reading the Dockerfile from stdin (no build context). */
@@ -92,6 +132,17 @@ export async function ensureImage(
   if (!cfg.imageRebuild && isCached(guestDir, fpFile, fp)) {
     deps.logger.debug(`reusing cached image ${fp}`);
     return { guestDir, fingerprint: fp, imageTag, rebuilt: false };
+  }
+
+  // Only the build path needs these tools (a cache hit reuses prior output),
+  // so check here rather than at startup, and before announcing a long build.
+  const missing = missingBuildDependencies(deps.commandExists);
+  if (missing.length > 0) {
+    throw new DependencyError(
+      `cannot build the guest image: missing required tool(s) on PATH: ${missing.join(", ")}. ` +
+        `The image is baked with docker and packed with lz4/cpio/mkfs.ext4 (e2fsprogs); ` +
+        `install the missing tool(s) — the Nix flake bundles everything except docker — and retry.`,
+    );
   }
 
   deps.logger.info(

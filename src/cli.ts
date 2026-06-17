@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { parseArgs, ArgError } from "./args.ts";
 import { resolveConfig, ConfigError, type ResolvedConfig } from "./config.ts";
 import { buildClaudeMountPlan } from "./claudeHome.ts";
-import { ensureImage, defaultDeps as ensureImageDeps } from "./image/ensureImage.ts";
+import { ensureImage, defaultDeps as ensureImageDeps, DependencyError } from "./image/ensureImage.ts";
 import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
 import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
@@ -135,7 +135,17 @@ async function main(argv: string[]): Promise<number> {
     }
     throw err;
   }
-  const { guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger));
+  let guestDir: string;
+  try {
+    ({ guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger)));
+  } catch (err) {
+    if (err instanceof DependencyError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      for (const stop of stopWatchers) stop();
+      return 2;
+    }
+    throw err;
+  }
 
   logger.debug("starting microVM…");
   const vm = await createVm(cfg, plan, allowlist, guestDir, defaultCreateVmDeps());
