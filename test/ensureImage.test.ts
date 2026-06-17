@@ -1,0 +1,132 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BuildConfig, BuildResult } from "@earendil-works/gondolin";
+import { ensureImage, type EnsureImageDeps } from "../src/image/ensureImage.ts";
+import { resolveConfig } from "../src/config.ts";
+import { parseArgs } from "../src/args.ts";
+import { createLogger } from "../src/log.ts";
+
+function makeCfg(stateDir: string, argv: string[] = []) {
+  return resolveConfig({
+    args: parseArgs(["--state-dir", stateDir, ...argv]),
+    env: {},
+    homedir: "/home/lukas",
+    workspaceHostPath: "/home/lukas/dev/proj",
+  });
+}
+
+interface Recorder {
+  deps: EnsureImageDeps;
+  builds: BuildConfig[];
+  dockerBuilds: { dockerfile: string; tag: string }[];
+}
+
+function countingDeps(): Recorder {
+  const builds: BuildConfig[] = [];
+  const dockerBuilds: { dockerfile: string; tag: string }[] = [];
+  const deps: EnsureImageDeps = {
+    gondolinVersion: "test-1",
+    logger: createLogger(false),
+    dockerBuild: (dockerfile, tag) => {
+      dockerBuilds.push({ dockerfile, tag });
+    },
+    buildAssets: async (config, options) => {
+      builds.push(config);
+      // Simulate the builder writing assets into outputDir.
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(join(options.outputDir, "rootfs.ext4"), "x");
+      return { outputDir: options.outputDir, manifestPath: "", manifest: {} as never } as BuildResult;
+    },
+  };
+  return { deps, builds, dockerBuilds };
+}
+
+test("builds on first run, then reuses the cached image", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const cfg = makeCfg(dir);
+    const { deps, builds } = countingDeps();
+
+    const first = await ensureImage(cfg, {}, deps);
+    assert.equal(first.rebuilt, true);
+    assert.equal(builds.length, 1);
+
+    const second = await ensureImage(cfg, {}, deps);
+    assert.equal(second.rebuilt, false);
+    assert.equal(builds.length, 1, "should not rebuild when fingerprint matches");
+    assert.equal(second.guestDir, first.guestDir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--image-rebuild forces a rebuild even when cached", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const { deps, builds } = countingDeps();
+    await ensureImage(makeCfg(dir), {}, deps);
+    await ensureImage(makeCfg(dir, ["--image-rebuild"]), {}, deps);
+    assert.equal(builds.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The image is baked via docker build, then handed to gondolin by tag with a
+// "never" pull policy.
+test("docker-builds the image, then points gondolin at it by tag", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const { deps, builds, dockerBuilds } = countingDeps();
+    const r = await ensureImage(makeCfg(dir), {}, deps);
+
+    assert.equal(dockerBuilds.length, 1);
+    assert.match(dockerBuilds[0].dockerfile, /^FROM node:.*bookworm/m);
+    assert.equal(dockerBuilds[0].tag, r.imageTag);
+
+    assert.equal(builds[0].oci!.image, r.imageTag);
+    assert.equal(builds[0].oci!.pullPolicy, "never");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The overlay is part of image content, so it MUST change the fingerprint —
+// that is how editing image.json triggers a rebuild.
+test("a different image overlay produces a different fingerprint", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const cfg = makeCfg(dir);
+    const a = countingDeps();
+    const r1 = await ensureImage(cfg, {}, a.deps);
+
+    const b = countingDeps();
+    const r2 = await ensureImage(makeCfg(mkdtempSync(join(tmpdir(), "as-img-"))), { packages: ["jq"] }, b.deps);
+
+    assert.notEqual(r1.fingerprint, r2.fingerprint);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Guard: a gondolin version bump must invalidate the cache.
+test("a different gondolin version triggers a rebuild under a new key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const cfg = makeCfg(dir);
+    const a = countingDeps();
+    const r1 = await ensureImage(cfg, {}, a.deps);
+
+    const b = countingDeps();
+    b.deps.gondolinVersion = "test-2";
+    const r2 = await ensureImage(cfg, {}, b.deps);
+
+    assert.notEqual(r1.fingerprint, r2.fingerprint);
+    assert.equal(b.builds.length, 1, "new version should build, not reuse");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

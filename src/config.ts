@@ -1,0 +1,252 @@
+/**
+ * Resolves parsed args + environment + defaults into a validated config.
+ *
+ * Pure: all IO (cwd realpath, home lookup) happens in the caller and is
+ * passed in, so precedence and validation are unit-testable. Precedence is
+ * flags > env (AGENT_SANDBOX_*) > built-in defaults.
+ */
+import { join, sep } from "node:path";
+import type { ParsedArgs } from "./args.ts";
+import type { NetworkMode } from "./network.ts";
+import { buildAllowedHosts } from "./network.ts";
+import type { MountConfigMode } from "./claudeHome.ts";
+import { resolvePaths } from "./paths.ts";
+
+export interface ResolvedConfig {
+  workspaceHostPath: string;
+  memory: string;
+  cpus: number;
+  networkMode: NetworkMode;
+  extraHosts: string[];
+  allowedHosts: string[];
+  mountConfig: MountConfigMode;
+  imageRebuild: boolean;
+  /**
+   * Guest home directory. Claude runs as root in the guest (gondolin's FUSE
+   * mount is root-only), so this is /root.
+   */
+  guestHome: string;
+  stateDir: string;
+  cacheDir: string;
+  printConfig: boolean;
+  verbose: boolean;
+  claudeArgs: string[];
+  hostClaudeDir: string;
+  hostClaudeJson: string;
+  /** host path of the per-project live allow-file the host reads + watches */
+  allowFile: string;
+  /**
+   * Host path of the user-level (cross-project) allow-file, also watched. It
+   * lives in the config dir, outside any workspace, so it is never reachable
+   * from the guest.
+   */
+  userAllowFile: string;
+  /**
+   * Host directory to bind read-only into the guest under
+   * /workspace/.agent-sandbox, so the agent can read but not rewrite the
+   * allow-file. Undefined when --allow-file points outside the workspace
+   * (already unreachable from the guest, so no masking needed).
+   */
+  allowConfigMountHostDir?: string;
+  /** host paths of the image-overlay files to read (user, then project) */
+  imageOverlayFiles: string[];
+}
+
+export interface ConfigInputs {
+  args: ParsedArgs;
+  env: NodeJS.ProcessEnv;
+  homedir: string;
+  /** already-realpath'd absolute workspace directory */
+  workspaceHostPath: string;
+  /** absolute path from --allow-file, pre-resolved by the caller */
+  allowFileOverride?: string;
+  /** absolute path from --user-allow-file, pre-resolved by the caller */
+  userAllowFileOverride?: string;
+}
+
+/** Default allow-file location, relative to the workspace. */
+export const ALLOW_DIR = ".agent-sandbox";
+export const ALLOW_FILE = "allowed-hosts";
+/** Image-overlay filename (in the config dir and/or the project's ALLOW_DIR). */
+export const IMAGE_FILE = "image.json";
+
+/** Guest home; claude runs as root since the FUSE mount is root-only. */
+const GUEST_HOME = "/root";
+
+export class ConfigError extends Error { }
+
+const DEFAULTS = {
+  // QEMU allocates guest RAM lazily, so this is a ceiling, not a reservation —
+  // a small image only commits what it uses. Large toolchain images (rust/go)
+  // need headroom to boot, so default generously.
+  memory: "24G",
+  cpus: 12,
+  network: "dev" as NetworkMode,
+  mountConfig: "full" as MountConfigMode,
+} as const;
+
+export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
+  const { args, env, homedir, workspaceHostPath } = inputs;
+
+  validateWorkspace(workspaceHostPath, homedir);
+
+  const memory = args.memory ?? env.AGENT_SANDBOX_MEMORY ?? DEFAULTS.memory;
+  validateMemory(memory);
+
+  const cpus = parseCpus(args.cpus ?? env.AGENT_SANDBOX_CPUS);
+
+  const networkMode = parseEnum<NetworkMode>(
+    "network",
+    args.network ?? env.AGENT_SANDBOX_NETWORK,
+    ["minimal", "dev", "host-list"],
+    DEFAULTS.network,
+  );
+
+  const mountConfig = parseEnum<MountConfigMode>(
+    "mount-config",
+    args.mountConfig ?? env.AGENT_SANDBOX_MOUNT_CONFIG,
+    ["full", "minimal"],
+    DEFAULTS.mountConfig,
+  );
+
+  const stateDirOverride = args.stateDir ?? env.AGENT_SANDBOX_STATE_DIR;
+  const xdg = resolvePaths(env, homedir);
+  const stateDir = stateDirOverride ?? xdg.stateDir;
+
+  const extraHosts = args.allowHost;
+  const allowedHosts = buildAllowedHosts(networkMode, extraHosts);
+
+  const { allowFile, allowConfigMountHostDir } = resolveAllowFile(
+    workspaceHostPath,
+    inputs.allowFileOverride,
+  );
+  const userAllowFile = resolveUserAllowFile(
+    workspaceHostPath,
+    inputs.userAllowFileOverride,
+    xdg.configDir,
+  );
+
+  // Image overlays: user-level first (lower priority), then project-level.
+  const imageOverlayFiles = [
+    join(xdg.configDir, IMAGE_FILE),
+    join(workspaceHostPath, ALLOW_DIR, IMAGE_FILE),
+  ];
+
+  return {
+    workspaceHostPath,
+    memory,
+    cpus,
+    networkMode,
+    extraHosts,
+    allowedHosts,
+    mountConfig,
+    imageRebuild: args.imageRebuild,
+    guestHome: GUEST_HOME,
+    stateDir,
+    cacheDir: xdg.cacheDir,
+    printConfig: args.printConfig,
+    verbose: args.verbose,
+    claudeArgs: args.claudeArgs,
+    hostClaudeDir: join(homedir, ".claude"),
+    hostClaudeJson: join(homedir, ".claude.json"),
+    allowFile,
+    userAllowFile,
+    allowConfigMountHostDir,
+    imageOverlayFiles,
+  };
+}
+
+/**
+ * Decide where the allow-file lives and whether to mask it read-only in the
+ * guest.
+ *
+ * Default: `<workspace>/.agent-sandbox/allowed-hosts`, with the
+ * `.agent-sandbox` dir mounted read-only so the sandboxed agent can read but
+ * not rewrite it (which would let it self-grant network access).
+ *
+ * Override (`--allow-file`): an explicit host path. It MUST be outside the
+ * workspace — otherwise the agent could write it through the RW workspace
+ * mount, defeating the purpose — so we refuse an in-workspace override.
+ */
+function resolveAllowFile(
+  workspaceHostPath: string,
+  override: string | undefined,
+): { allowFile: string; allowConfigMountHostDir?: string } {
+  if (override !== undefined) {
+    if (isInside(workspaceHostPath, override)) {
+      throw new ConfigError(
+        `--allow-file (${override}) is inside the workspace; the sandboxed agent could rewrite it. ` +
+        `Place it outside the project, or use the default ${join(ALLOW_DIR, ALLOW_FILE)} (mounted read-only).`,
+      );
+    }
+    return { allowFile: override };
+  }
+  const dir = join(workspaceHostPath, ALLOW_DIR);
+  return { allowFile: join(dir, ALLOW_FILE), allowConfigMountHostDir: dir };
+}
+
+/**
+ * The user-level (cross-project) allow-file. Defaults to the config dir,
+ * outside any workspace, so the guest can never reach it. An override is
+ * still refused inside the workspace, for the same reason as --allow-file.
+ */
+function resolveUserAllowFile(
+  workspaceHostPath: string,
+  override: string | undefined,
+  configDir: string,
+): string {
+  if (override !== undefined) {
+    if (isInside(workspaceHostPath, override)) {
+      throw new ConfigError(
+        `--user-allow-file (${override}) is inside the workspace; the sandboxed agent could rewrite it. ` +
+        `Place it outside the project.`,
+      );
+    }
+    return override;
+  }
+  return join(configDir, ALLOW_FILE);
+}
+
+/** True if `child` is `parent` or nested under it. */
+function isInside(parent: string, child: string): boolean {
+  return child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+}
+
+function validateWorkspace(workspace: string, homedir: string): void {
+  if (workspace === "/") {
+    throw new ConfigError("refusing to mount the filesystem root as the workspace");
+  }
+  if (workspace === homedir) {
+    throw new ConfigError(
+      `refusing to mount your entire home directory (${homedir}) as the workspace; run from a project subdirectory`,
+    );
+  }
+}
+
+function validateMemory(memory: string): void {
+  if (!/^\d+[MG]$/i.test(memory)) {
+    throw new ConfigError(`invalid --memory "${memory}" (expected e.g. 512M or 2G)`);
+  }
+}
+
+function parseCpus(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULTS.cpus;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new ConfigError(`invalid --cpus "${raw}" (expected a positive integer)`);
+  }
+  return n;
+}
+
+function parseEnum<T extends string>(
+  name: string,
+  raw: string | undefined,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  if (raw === undefined) return fallback;
+  if (!(allowed as readonly string[]).includes(raw)) {
+    throw new ConfigError(`invalid --${name} "${raw}" (expected one of: ${allowed.join(", ")})`);
+  }
+  return raw as T;
+}

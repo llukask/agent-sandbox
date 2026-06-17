@@ -1,0 +1,131 @@
+/**
+ * Seeds the guest config, launches an interactive `claude` session as the
+ * non-root guest user, then syncs mutated config files back to the host.
+ *
+ * The command/env construction is factored into pure helpers (tested) from
+ * the VM orchestration (covered by e2e).
+ */
+import { readFileSync, writeFileSync } from "node:fs";
+import type { VM } from "@earendil-works/gondolin";
+import type { ResolvedConfig } from "../config.ts";
+import type { ClaudeMountPlan } from "../claudeHome.ts";
+import type { Logger } from "../log.ts";
+
+/** Path where gondolin injects its MITM CA inside the guest. */
+export const GUEST_MITM_CA = "/etc/gondolin/mitm/ca.crt";
+
+/**
+ * Build the argv for vm.shell. Claude runs as root (gondolin's FUSE mount is
+ * root-only, so a non-root user can't read the mounted credentials). We wrap
+ * it in a login shell so /usr/local/bin (npm global bin) is on PATH, then
+ * `exec` so claude inherits the pty directly.
+ */
+export function buildClaudeCommand(claudeArgs: readonly string[]): string[] {
+  const quotedArgs = claudeArgs.map(shellQuote).join(" ");
+  const inner = quotedArgs.length > 0 ? `exec claude ${quotedArgs}` : "exec claude";
+  return ["/bin/bash", "-lc", inner];
+}
+
+/**
+ * Environment for the claude process.
+ *
+ * - NODE_EXTRA_CA_CERTS: claude is a Node app and Node ignores the system CA
+ *   store, so this must point at gondolin's MITM CA or every TLS call
+ *   (api.anthropic.com) fails verification.
+ * - IS_SANDBOX: tells claude it is sandboxed, which lets it accept
+ *   `--dangerously-skip-permissions` despite running as root. The VM is the
+ *   real safety boundary, so this is exactly the intended posture.
+ */
+export function buildGuestEnv(hostEnv: NodeJS.ProcessEnv, guestHome: string): Record<string, string> {
+  return {
+    HOME: guestHome,
+    NODE_EXTRA_CA_CERTS: GUEST_MITM_CA,
+    IS_SANDBOX: "1",
+    TERM: hostEnv.TERM ?? "xterm-256color",
+  };
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export interface RunClaudeDeps {
+  logger: Logger;
+  hostEnv: NodeJS.ProcessEnv;
+}
+
+export async function runClaude(
+  vm: VM,
+  cfg: ResolvedConfig,
+  plan: ClaudeMountPlan,
+  deps: RunClaudeDeps,
+): Promise<number> {
+  await seedConfig(vm, cfg, plan, deps.logger);
+
+  const env = buildGuestEnv(deps.hostEnv, cfg.guestHome);
+  const command = buildClaudeCommand(cfg.claudeArgs);
+  deps.logger.debug(`launching: ${command.join(" ")}`);
+
+  try {
+    // shell() allocates a pty and attaches host stdin/stdout/stderr (with
+    // resize forwarding) when running in a TTY.
+    const result = await vm.shell({ command, cwd: "/workspace", env });
+    return result.exitCode;
+  } finally {
+    await syncBack(vm, plan, deps.logger);
+  }
+}
+
+/**
+ * Write host config files into the guest. claude runs as root and vm.fs
+ * writes as root, so no ownership change is needed; we set the file mode for
+ * hygiene (credentials should stay 0600). Directory mounts (e.g. full-mode
+ * ~/.claude) are already live, so only the seedFiles need copying.
+ */
+async function seedConfig(vm: VM, _cfg: ResolvedConfig, plan: ClaudeMountPlan, log: Logger): Promise<void> {
+  for (const spec of plan.seedFiles) {
+    const content = tryReadHost(spec.hostPath, log);
+    if (content === null) continue;
+    await ensureGuestDir(vm, parentDir(spec.guestPath));
+    // VmFs writeFile has no mode option, so set permissions via chmod.
+    await vm.fs.writeFile(spec.guestPath, content);
+    await vm.exec(["chmod", spec.mode.toString(8), spec.guestPath]);
+    log.debug(`seeded ${spec.guestPath} (${content.length} bytes)`);
+  }
+}
+
+async function syncBack(vm: VM, plan: ClaudeMountPlan, log: Logger): Promise<void> {
+  for (const spec of plan.syncBack) {
+    try {
+      const buf = await vm.fs.readFile(spec.guestPath);
+      writeFileSync(spec.hostPath, buf, { mode: spec.mode });
+      log.debug(`synced back ${spec.guestPath} -> ${spec.hostPath}`);
+    } catch (err) {
+      // Best-effort: a failed sync-back (e.g. the file was never created)
+      // must not mask the session's real exit status.
+      log.debug(`sync-back skipped for ${spec.guestPath}: ${(err as Error).message}`);
+    }
+  }
+}
+
+async function ensureGuestDir(vm: VM, dir: string): Promise<void> {
+  try {
+    await vm.fs.mkdir(dir, { recursive: true });
+  } catch {
+    // already exists (e.g. a live mount point) — fine
+  }
+}
+
+function tryReadHost(path: string, log: Logger): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch {
+    log.debug(`host config not found, skipping seed: ${path}`);
+    return null;
+  }
+}
+
+function parentDir(p: string): string {
+  const idx = p.lastIndexOf("/");
+  return idx <= 0 ? "/" : p.slice(0, idx);
+}

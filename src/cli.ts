@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+/**
+ * agent-sandbox entry point.
+ *
+ * Wires the pure config/plan layers to the real VM. Kept thin: the
+ * interesting logic lives in the unit-tested modules; this file is the
+ * integration seam exercised by the e2e tests.
+ */
+import { realpathSync, readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import { homedir } from "node:os";
+import { parseArgs, ArgError } from "./args.ts";
+import { resolveConfig, ConfigError, type ResolvedConfig } from "./config.ts";
+import { buildClaudeMountPlan } from "./claudeHome.ts";
+import { ensureImage, defaultDeps as ensureImageDeps } from "./image/ensureImage.ts";
+import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
+import { runClaude } from "./vm/runClaude.ts";
+import { createAllowlist } from "./allowlist.ts";
+import { watchAllowFile, ensureAllowFile } from "./allowlistWatch.ts";
+import { parseImageOverlay, mergeOverlays, type ImageOverlay } from "./imageOverlay.ts";
+import { createLogger, type Logger } from "./log.ts";
+
+const HELP = `agent-sandbox — run Claude Code inside a local microVM
+
+Usage: agent-sandbox [options] [-- <claude args>]
+
+The current directory is mounted read-write into the VM as /workspace and
+becomes the agent's working directory. Your host Claude config is mounted in
+so you don't have to log in again.
+
+Options:
+  --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
+  --cpus <n>             VM virtual CPUs                       (default: 12)
+  --network <mode>       minimal | dev | host-list            (default: dev)
+  --allow-host <host>    extra allowed egress host (repeatable)
+  --allow-file <path>    project allow-file to read + watch (must be outside
+                         the workspace; default: <ws>/.agent-sandbox/allowed-hosts,
+                         mounted read-only so the agent can't edit it)
+  --user-allow-file <p>  user-level allow-file shared across projects, watched
+                         (default: <config-dir>/agent-sandbox/allowed-hosts)
+  --mount-config <mode>  full | minimal                       (default: full)
+  --image-rebuild        force rebuild of the guest image
+  --workspace <path>     directory to mount instead of the cwd
+  --state-dir <path>     override the image cache location
+  --print-config         print the resolved config and exit
+  -v, --verbose          verbose logging to stderr
+  -h, --help             show this help
+
+Anything after -- is forwarded verbatim to claude, e.g.:
+  agent-sandbox -- --dangerously-skip-permissions
+`;
+
+async function main(argv: string[]): Promise<number> {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    if (err instanceof ArgError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n\n${HELP}`);
+      return 2;
+    }
+    throw err;
+  }
+
+  if (args.help) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+
+  let cfg: ResolvedConfig;
+  try {
+    const workspaceHostPath = realpathSync(args.workspace ?? process.cwd());
+    cfg = resolveConfig({
+      args,
+      env: process.env,
+      // Prefer $HOME (where the user's config lives) over the passwd entry,
+      // so the config source can be redirected for testing or odd setups.
+      homedir: process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir(),
+      workspaceHostPath,
+      allowFileOverride: args.allowFile ? resolvePath(args.allowFile) : undefined,
+      userAllowFileOverride: args.userAllowFile ? resolvePath(args.userAllowFile) : undefined,
+    });
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      return 2;
+    }
+    throw err;
+  }
+
+  const logger = createLogger(cfg.verbose);
+  const plan = buildClaudeMountPlan({
+    mode: cfg.mountConfig,
+    guestHome: cfg.guestHome,
+    hostClaudeDir: cfg.hostClaudeDir,
+    hostClaudeJson: cfg.hostClaudeJson,
+  });
+
+  if (cfg.printConfig) {
+    process.stdout.write(JSON.stringify({ config: cfg, mountPlan: plan }, null, 2) + "\n");
+    return 0;
+  }
+
+  logger.debug(`workspace: ${cfg.workspaceHostPath}`);
+  logger.debug(`network ${cfg.networkMode} base: ${cfg.allowedHosts.join(", ")}`);
+
+  // The live allowlist: static base (mode + --allow-host) plus two watched,
+  // host-controlled files — a user-level one shared across projects and a
+  // per-project one in the workspace. Edits apply to new connections.
+  ensureAllowFile(cfg.userAllowFile, "user-level (applies to every project)");
+  ensureAllowFile(cfg.allowFile, "project-level (this workspace)");
+  logger.info(`network allowlist: edit ${cfg.userAllowFile} (user) or ${cfg.allowFile} (project) to grant hosts (applies live)`);
+  const allowlist = createAllowlist(cfg.allowedHosts);
+  const stopWatchers = [
+    watchAllowFile(cfg.userAllowFile, (p) => allowlist.setSource("user", p), logger),
+    watchAllowFile(cfg.allowFile, (p) => allowlist.setSource("project", p), logger),
+  ];
+
+  let overlay: ImageOverlay;
+  try {
+    overlay = loadImageOverlay(cfg.imageOverlayFiles, logger);
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      return 2;
+    }
+    throw err;
+  }
+  const { guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger));
+
+  logger.debug("starting microVM…");
+  const vm = await createVm(cfg, plan, allowlist, guestDir, defaultCreateVmDeps());
+  try {
+    return await runClaude(vm, cfg, plan, { logger, hostEnv: process.env });
+  } finally {
+    for (const stop of stopWatchers) stop();
+    await vm.close();
+  }
+}
+
+/**
+ * Read and merge the image-overlay files (missing files are skipped). A
+ * malformed overlay is fatal — it would otherwise silently produce the wrong
+ * image.
+ */
+function loadImageOverlay(paths: readonly string[], logger: Logger): ImageOverlay {
+  const overlays: ImageOverlay[] = [];
+  for (const path of paths) {
+    let content: string;
+    try {
+      content = readFileSync(path, "utf8");
+    } catch {
+      continue; // absent overlay is fine
+    }
+    try {
+      overlays.push(parseImageOverlay(content));
+      logger.debug(`image overlay: applied ${path}`);
+    } catch (err) {
+      throw new ConfigError(`invalid image overlay ${path}: ${(err as Error).message}`);
+    }
+  }
+  return mergeOverlays(overlays);
+}
+
+main(process.argv.slice(2))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err) => {
+    process.stderr.write(`agent-sandbox: fatal: ${(err as Error).stack ?? err}\n`);
+    process.exitCode = 1;
+  });

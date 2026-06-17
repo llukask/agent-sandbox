@@ -1,0 +1,129 @@
+/**
+ * Lazily builds (and caches) the custom guest image.
+ *
+ * Two stages: (1) `docker build` bakes claude + tools into a Debian image
+ * (non-root, via docker-group membership); (2) gondolin turns that image into
+ * VM assets (kernel + rootfs). Both are injectable so tests can exercise the
+ * cache logic without a real build.
+ *
+ * Images are cached under the state dir keyed by a content fingerprint of the
+ * generated Dockerfile, so a given config is built once and reused. Editing
+ * an image.json overlay changes the Dockerfile and thus rebuilds.
+ */
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import {
+  buildAssets as realBuildAssets,
+  getAssetVersion,
+  getDefaultArch,
+  type Architecture,
+} from "@earendil-works/gondolin";
+import type { ResolvedConfig } from "../config.ts";
+import { buildDockerfile, buildGuestConfig } from "./buildConfig.ts";
+import { fingerprint } from "./fingerprint.ts";
+import type { Logger } from "../log.ts";
+import type { ImageOverlay } from "../imageOverlay.ts";
+
+export interface EnsureImageDeps {
+  /** build a Docker image from `dockerfile`, tagging it `tag` */
+  dockerBuild: (dockerfile: string, tag: string, verbose: boolean) => void;
+  /** the (slow) gondolin asset builder — injected for testing */
+  buildAssets: typeof realBuildAssets;
+  /** a string that changes when gondolin changes (cache-busts on upgrade) */
+  gondolinVersion: string;
+  logger: Logger;
+}
+
+export interface EnsureImageResult {
+  guestDir: string;
+  fingerprint: string;
+  imageTag: string;
+  rebuilt: boolean;
+}
+
+const FINGERPRINT_FILE = "fingerprint.txt";
+
+export function defaultDeps(logger: Logger): EnsureImageDeps {
+  return {
+    dockerBuild: defaultDockerBuild,
+    buildAssets: realBuildAssets,
+    gondolinVersion: getAssetVersion(),
+    logger,
+  };
+}
+
+/** Run `docker build` reading the Dockerfile from stdin (no build context). */
+function defaultDockerBuild(dockerfile: string, tag: string, verbose: boolean): void {
+  execFileSync("docker", ["build", "-t", tag, "-"], {
+    input: dockerfile,
+    stdio: ["pipe", verbose ? "inherit" : "ignore", "inherit"],
+  });
+}
+
+/**
+ * Identity of the image for a given overlay: the Dockerfile, its fingerprint,
+ * and the derived local image tag. Pure given the gondolin version. Shared by
+ * ensureImage and the e2e tests so they agree on the cache location.
+ */
+export function imageIdentity(
+  overlay: ImageOverlay,
+  gondolinVersion: string,
+): { dockerfile: string; arch: Architecture; fingerprint: string; imageTag: string } {
+  const arch = getDefaultArch();
+  const dockerfile = buildDockerfile(overlay);
+  const fp = fingerprint({ dockerfile, arch }, gondolinVersion);
+  return { dockerfile, arch, fingerprint: fp, imageTag: `agent-sandbox-guest:${fp}` };
+}
+
+export async function ensureImage(
+  cfg: ResolvedConfig,
+  overlay: ImageOverlay,
+  deps: EnsureImageDeps,
+): Promise<EnsureImageResult> {
+  const { dockerfile, arch, fingerprint: fp, imageTag } = imageIdentity(
+    overlay,
+    deps.gondolinVersion,
+  );
+  const imageDir = join(cfg.stateDir, "images", fp);
+  const guestDir = join(imageDir, "assets");
+  const fpFile = join(imageDir, FINGERPRINT_FILE);
+
+  if (!cfg.imageRebuild && isCached(guestDir, fpFile, fp)) {
+    deps.logger.debug(`reusing cached image ${fp}`);
+    return { guestDir, fingerprint: fp, imageTag, rebuilt: false };
+  }
+
+  deps.logger.info(
+    cfg.imageRebuild
+      ? "rebuilding guest image (--image-rebuild)…"
+      : "building guest image (first run for this config; this can take a few minutes)…",
+  );
+
+  // Stage 1: bake the Debian image with docker (no root needed).
+  deps.logger.info("[1/2] building base image with docker…");
+  deps.dockerBuild(dockerfile, imageTag, cfg.verbose);
+
+  // Stage 2: gondolin turns the prebuilt image into VM assets (export rootfs,
+  // fetch kernel, build the ext4 disk + initramfs). This is the step that used
+  // to look like a hang right after docker finished, so we announce it and let
+  // gondolin stream its own progress (verbose) regardless of -v.
+  deps.logger.info("[2/2] packaging microVM image (exporting rootfs, kernel, initramfs)…");
+  rmSync(imageDir, { recursive: true, force: true });
+  mkdirSync(guestDir, { recursive: true });
+  const config = buildGuestConfig({ arch, imageTag, env: overlay.env });
+  await deps.buildAssets(config, { outputDir: guestDir, verbose: true });
+
+  writeFileSync(fpFile, fp);
+  deps.logger.info("guest image ready.");
+  return { guestDir, fingerprint: fp, imageTag, rebuilt: true };
+}
+
+function isCached(guestDir: string, fpFile: string, fp: string): boolean {
+  if (!existsSync(guestDir) || !existsSync(fpFile)) return false;
+  try {
+    return readFileSync(fpFile, "utf8").trim() === fp;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,197 @@
+# agent-sandbox
+
+Run an interactive [Claude Code](https://claude.com/claude-code) session
+inside a fast local microVM (via
+[`@earendil-works/gondolin`](https://github.com/earendil-works/gondolin)),
+with your current project mounted in and your host Claude login reused — so
+you get a real isolation boundary around whatever the agent does without
+re-authenticating every time.
+
+```console
+$ cd ~/dev/my-project
+$ agent-sandbox
+# … first run builds the guest image (a few minutes) …
+# → an interactive `claude` session, already logged in, cwd = /workspace
+```
+
+## Why
+
+A coding agent runs shell commands, installs packages, and edits files. Doing
+that directly on your host trusts the agent (and everything it fetches) with
+your whole machine. `agent-sandbox` puts the agent in a Linux microVM whose
+filesystem and network access are mediated by gondolin:
+
+- **Workspace only.** The current directory is mounted read-write at
+  `/workspace`; nothing else on the host is visible to the agent.
+- **No re-login.** Your `~/.claude` config and `~/.claude.json` are mounted /
+  seeded into the guest, so the existing OAuth session is reused.
+- **Network allowlist.** Guest egress is limited to an allowlist (Anthropic
+  endpoints by default, plus common dev hosts).
+- **No permission headaches.** gondolin serves mounts from the host process,
+  so files the agent creates in `/workspace` are owned by *you* on the host —
+  no UID-mapping or `chown` dance.
+
+## Requirements
+
+- Linux with KVM (`/dev/kvm`; your user must be in the `kvm` group)
+- QEMU and Node.js ≥ 24
+- **Docker** (your user in the `docker` group) — the guest image is a Debian
+  image built with `docker build`, so no root is needed
+- `lz4`, `cpio`, `e2fsprogs` for the image build (the flake provides these)
+
+The Nix flake builds a self-contained command with QEMU + the image-build
+tools bundled in (Docker still comes from the host):
+
+```console
+$ nix run . -- --help            # run without installing
+$ nix profile install .          # install `agent-sandbox` on your PATH
+$ agent-sandbox
+```
+
+`packages.default` (a `buildNpmPackage`) wraps the binary so QEMU is on its
+PATH, so it works anywhere — no dev shell or global QEMU needed. After
+changing `package-lock.json`, refresh the pinned hash with
+`nix run nixpkgs#prefetch-npm-deps -- package-lock.json` and update
+`npmDepsHash` in `flake.nix`.
+
+For development, the dev shell provides Node and QEMU:
+
+```console
+$ nix develop
+$ npm install
+$ npm test
+$ npm run build          # produces dist/
+$ node dist/cli.js --help
+```
+
+> **Note:** Bun is not supported — gondolin's userspace network/MITM stack
+> crashes under Bun (`socket.@end is not a function`), so the Anthropic API
+> is unreachable from the guest. Use Node.
+
+## Usage
+
+```
+agent-sandbox [options] [-- <claude args>]
+
+  --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
+  --cpus <n>             VM virtual CPUs                       (default: 12)
+  --network <mode>       minimal | dev | host-list            (default: dev)
+  --allow-host <host>    extra allowed egress host (repeatable)
+  --mount-config <mode>  full | minimal                       (default: full)
+  --image-rebuild        force rebuild of the guest image
+  --allow-file <path>    project allow-file to read + watch (outside the workspace)
+  --user-allow-file <p>  user-level allow-file shared across projects
+  --workspace <path>     directory to mount instead of the cwd
+  --state-dir <path>     override the image cache location
+  --print-config         print the resolved config and exit
+  -v, --verbose          verbose logging to stderr
+  -h, --help             show this help
+```
+
+Anything after `--` is forwarded verbatim to `claude`. The VM is the isolation
+boundary (claude runs as root inside it with `IS_SANDBOX=1`), so you can safely
+let it skip permission prompts:
+
+```console
+$ agent-sandbox -- --dangerously-skip-permissions
+```
+
+### Network modes
+
+| Mode        | Allowed hosts                                                        |
+| ----------- | -------------------------------------------------------------------- |
+| `minimal`   | Anthropic API + OAuth/console + statsig only                         |
+| `dev`       | `minimal` + npm, PyPI, GitHub (clone/install)            *(default)* |
+| `host-list` | `minimal` + whatever you pass via `--allow-host`                     |
+
+`--allow-host` adds hosts in any mode.
+
+### Granting hosts at runtime (live allow-file)
+
+You don't have to decide every host up front. agent-sandbox reads and
+**watches** a host-controlled allow-file and applies changes to the running
+sandbox immediately (new connections to a newly-allowed host succeed on
+retry). One host pattern per line; `#` comments; `*.example.com` matches
+subdomains.
+
+There are two watched allow-files, layered on top of the `--network` base:
+
+- **User-level** (`<config-dir>/agent-sandbox/allowed-hosts`, e.g.
+  `~/.config/agent-sandbox/allowed-hosts`) — shared across every project.
+  It lives outside any workspace, so the guest can never see or write it.
+- **Project-level** (`<workspace>/.agent-sandbox/allowed-hosts`) — specific to
+  this project and travels with it.
+
+The effective allowlist is the union (base ∪ user ∪ project). The project file
+lives in your repo, but agent-sandbox mounts `.agent-sandbox` **read-only**
+into the VM, so the sandboxed agent can *read* the allowlist (to see what it
+has) but **cannot write it** — granting access stays a deliberate, host-side
+action. The typical loop:
+
+1. the agent hits a blocked host and its request fails;
+2. it tells you what it needs;
+3. you add the host to `.agent-sandbox/allowed-hosts` on the host;
+4. the change applies live and the agent retries.
+
+`--allow-file <path>` and `--user-allow-file <path>` point at different
+host-only files (e.g. a shared or CI allowlist). Both must be **outside** the
+workspace — agent-sandbox refuses an in-workspace path, since the agent could
+otherwise rewrite it through the read-write workspace mount.
+
+### Config mount modes
+
+- `full` *(default)*: the whole `~/.claude` is bound live (history, projects,
+  plugins shared with the host); `~/.claude.json` is seeded and synced back.
+- `minimal`: only credentials + settings are seeded; host history/projects
+  stay out of the sandbox. The refreshed OAuth token is synced back so the
+  next run stays logged in.
+
+> **Note (full mode):** host `settings.json` may reference loopback MCP
+> servers or a statusline script that don't exist inside the VM; those
+> features will error there. Use `minimal` to avoid that.
+
+## How it works
+
+1. A custom **Debian** (glibc) guest image is built once and cached under
+   `~/.local/state/agent-sandbox/images/<fingerprint>/`: `docker build` bakes
+   Claude Code, git, and ripgrep into a `node:22-bookworm-slim` image (no root
+   needed), then gondolin turns it into VM assets with the kernel from Alpine's
+   `linux-virt`.
+2. The VM boots with `/workspace` → your cwd and `~/.claude` mounted in.
+3. `~/.claude.json` is written into the guest after boot and read back before
+   shutdown (gondolin mounts are directory-scoped, so the single file is
+   handled via the guest FS API).
+4. `claude` runs as root in the guest (gondolin's FUSE mount is root-only) with
+   `IS_SANDBOX=1` (so `--dangerously-skip-permissions` is allowed) and
+   `NODE_EXTRA_CA_CERTS` pointed at gondolin's MITM CA so TLS to the Anthropic
+   API verifies.
+
+## Customizing the guest image
+
+Drop an `image.json` to add packages, run extra build steps, or bake in env.
+It's read at startup and **folded into the image fingerprint**, so editing it
+rebuilds the image on the next run automatically. Two layered locations (both
+optional, merged user-then-project):
+
+- **User-level** `~/.config/agent-sandbox/image.json` — tools you want everywhere.
+- **Project-level** `<workspace>/.agent-sandbox/image.json` — committed with the repo.
+
+```jsonc
+{
+  "packages": ["python3", "python3-pip", "jq"],  // apt packages (Debian base)
+  "commands": ["pip install --break-system-packages ruff"], // extra RUN steps
+  "env": { "MY_FLAG": "1" }                       // baked into the guest
+}
+```
+
+`packages` are Debian/apt names; `commands` become Dockerfile `RUN`s after the
+base setup. For total control (a different base, OCI image, etc.), build your
+own assets with `gondolin build` and point `GONDOLIN_GUEST_DIR` at them —
+agent-sandbox honors that and skips its own build.
+
+## Development
+
+- `npm test` — fast unit tests (`node:test`); no VM required.
+- `npm run test:e2e` — boots a real VM (slow; needs KVM + network).
+- Source is plain TypeScript run via Node's `--experimental-strip-types`; the
+  shipped `dist/` is produced by `tsc`.
