@@ -1,10 +1,13 @@
 /**
  * Watches the workspace allow-file and pushes parsed patterns to a callback.
  *
+ * The file is host-controlled and only ever written on the host (it is mounted
+ * read-only into the guest, so the agent cannot edit it to self-grant access).
+ *
  * Uses fs.watchFile (polling) rather than fs.watch because: the file often
- * does not exist yet, it is written from inside the guest over the FUSE
- * mount (so inotify on the host is unreliable), and editors do
- * atomic-rename saves. Polling tolerates all three.
+ * does not exist yet when watching starts, and editors save via atomic rename
+ * (replacing the inode), which fs.watch's inotify watch does not follow.
+ * Polling tolerates both.
  */
 import {
   readFileSync,
