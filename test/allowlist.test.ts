@@ -16,14 +16,16 @@ test("parseAllowFile strips comments/blanks, trims, lowercases, de-dupes", () =>
   assert.deepEqual(out, ["api.foo.com", "bar.dev"]);
 });
 
-test("hostMatches: exact, subdomain wildcard, and the * escape hatch", () => {
+test("hostMatches: exact and subdomain wildcard; bare * is not a match-all", () => {
   assert.ok(hostMatches("api.foo.com", "api.foo.com"));
   assert.ok(!hostMatches("evil.com", "api.foo.com"));
   assert.ok(hostMatches("a.foo.com", "*.foo.com"));
   assert.ok(hostMatches("a.b.foo.com", "*.foo.com"));
   // wildcard does not match the apex
   assert.ok(!hostMatches("foo.com", "*.foo.com"));
-  assert.ok(hostMatches("anything.example", "*"));
+  // A bare "*" must NOT be an allow-everything escape hatch: egress has to be
+  // an explicit set of hosts, so "*" matches nothing.
+  assert.ok(!hostMatches("anything.example", "*"));
 });
 
 test("createAllowlist gates on the base set", () => {

@@ -23,15 +23,17 @@ export function parseAllowFile(content: string): string[] {
 
 /**
  * Match a hostname against a single pattern:
- *   - `*`              matches everything (escape hatch)
  *   - `*.example.com`  matches any subdomain of example.com (not the apex)
  *   - `example.com`    exact match only
  * Matching is case-insensitive.
+ *
+ * There is deliberately no allow-everything pattern: a bare `*` matches
+ * nothing. Egress must be an explicit set of hosts, so a sandbox can never be
+ * opened up to the whole internet by a single character.
  */
 export function hostMatches(hostname: string, pattern: string): boolean {
   const h = hostname.toLowerCase();
   const p = pattern.toLowerCase();
-  if (p === "*") return true;
   if (p.startsWith("*.")) return h.endsWith(p.slice(1)); // ".example.com"
   return h === p;
 }
