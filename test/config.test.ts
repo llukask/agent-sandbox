@@ -40,9 +40,9 @@ test("--state-dir relocates the sandbox claude home", () => {
   assert.equal(c.sandboxClaudeDir, "/custom/state/claude-home/.claude");
 });
 
-test("the egress log lives under the state dir as jsonl", () => {
-  assert.equal(resolve([]).egressLogFile, "/home/lukas/.local/state/agent-sandbox/egress.jsonl");
-  assert.equal(resolve(["--state-dir", "/s"]).egressLogFile, "/s/egress.jsonl");
+test("the egress logs live in a dir under the state dir", () => {
+  assert.equal(resolve([]).egressLogDir, "/home/lukas/.local/state/agent-sandbox/egress");
+  assert.equal(resolve(["--state-dir", "/s"]).egressLogDir, "/s/egress");
 });
 
 // There are no network modes: the base allowlist is exactly the --allow-host

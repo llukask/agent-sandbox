@@ -6,11 +6,11 @@
  * interesting logic lives in the unit-tested modules; this file is the
  * integration seam exercised by the e2e tests.
  */
-import { realpathSync, readFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { realpathSync, readFileSync, mkdirSync } from "node:fs";
 import { resolve as resolvePath, join } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs, ArgError } from "./args.ts";
-import { resolveConfig, ConfigError, EGRESS_LOG, type ResolvedConfig } from "./config.ts";
+import { resolveConfig, ConfigError, EGRESS_DIR, type ResolvedConfig } from "./config.ts";
 import { buildClaudeMountPlan } from "./claudeHome.ts";
 import { ensureImage, defaultDeps as ensureImageDeps, DependencyError } from "./image/ensureImage.ts";
 import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
@@ -21,7 +21,8 @@ import { defaultAllowFileBody } from "./network.ts";
 import { resolvePaths } from "./paths.ts";
 import {
   createEgressRecorder,
-  parseEgressLog,
+  readEgressEvents,
+  clearEgressLogs,
   summarizeHosts,
   renderReport,
   type EgressDecision,
@@ -190,8 +191,8 @@ async function main(argv: string[]): Promise<number> {
   // Record every egress decision to the JSONL log so denials (and reached
   // hosts) can be reviewed afterwards via `agent-sandbox egress`.
   const vmDeps = defaultCreateVmDeps();
-  vmDeps.recordEgress = createEgressRecorder(cfg.egressLogFile, cfg.workspaceHostPath);
-  logger.debug(`egress log: ${cfg.egressLogFile}`);
+  vmDeps.recordEgress = createEgressRecorder(cfg.egressLogDir, cfg.workspaceHostPath);
+  logger.debug(`egress logs: ${cfg.egressLogDir}`);
   const vm = await createVm(cfg, plan, allowlist, guestDir, vmDeps);
   try {
     return await runClaude(vm, cfg, plan, { logger, hostEnv: process.env });
@@ -230,22 +231,19 @@ function runEgressCommand(argv: readonly string[]): number {
   const home = process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir();
   const stateDir =
     stateDirOverride ?? process.env.AGENT_SANDBOX_STATE_DIR ?? resolvePaths(process.env, home).stateDir;
-  const file = join(stateDir, EGRESS_LOG);
+  const dir = join(stateDir, EGRESS_DIR);
 
   if (clear) {
-    const existed = existsSync(file);
-    rmSync(file, { force: true });
-    process.stdout.write(existed ? `Cleared egress log: ${file}\n` : `No egress log to clear (${file}).\n`);
+    const removed = clearEgressLogs(dir);
+    process.stdout.write(
+      removed > 0
+        ? `Cleared ${removed} egress log file(s) in ${dir}\n`
+        : `No egress logs to clear (${dir}).\n`,
+    );
     return 0;
   }
 
-  let content: string;
-  try {
-    content = readFileSync(file, "utf8");
-  } catch {
-    content = ""; // no log yet → empty report
-  }
-  const summary = summarizeHosts(parseEgressLog(content), decision);
+  const summary = summarizeHosts(readEgressEvents(dir), decision);
   const body = json ? JSON.stringify(summary, null, 2) : renderReport(summary, decision);
   process.stdout.write(body + "\n");
   return 0;

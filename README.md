@@ -143,10 +143,11 @@ otherwise rewrite it through the read-write workspace mount.
 
 When step 1 above happens, the failure surfaces *inside* the guest, so it's
 not always obvious which host was blocked. Every egress decision is therefore
-recorded to a structured JSON Lines log at `<state-dir>/egress.jsonl` (e.g.
-`~/.local/state/agent-sandbox/egress.jsonl`) — both denied and allowed hosts,
-each with a timestamp, port, protocol, and the workspace that made the
-request. Nothing is written to your terminal.
+recorded to structured JSON Lines logs under `<state-dir>/egress/` (e.g.
+`~/.local/state/agent-sandbox/egress/`) — both denied and allowed hosts, each
+with a timestamp, port, protocol, and the workspace that made the request.
+Nothing is written to your terminal. The logs are rotated one file per UTC day
+(`egress-YYYY-MM-DD.jsonl`); files older than 7 days are pruned automatically.
 
 Review it with the `egress` subcommand:
 
@@ -158,13 +159,13 @@ static.rust-lang.org        2  2026-06-17T10:02:00.000Z
 
 $ agent-sandbox egress --allowed    # hosts the sandbox actually reached
 $ agent-sandbox egress --json       # the aggregated summary as JSON
-$ agent-sandbox egress --clear      # wipe the log
+$ agent-sandbox egress --clear      # delete all daily logs
 ```
 
-So the loop becomes: agent's request fails → `agent-sandbox egress` shows the
-blocked host → add it to an allow-file → it applies live. The log aggregates
-across projects (each entry records its workspace) and spans runs; it is
-append-only and not rotated yet.
+The report aggregates across all retained daily files (and across projects —
+each entry records its workspace). So the loop becomes: agent's request fails →
+`agent-sandbox egress` shows the blocked host → add it to an allow-file → it
+applies live.
 
 ### The sandbox Claude home
 
