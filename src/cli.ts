@@ -7,7 +7,7 @@
  * integration seam exercised by the e2e tests.
  */
 import { realpathSync, readFileSync, mkdirSync } from "node:fs";
-import { resolve as resolvePath, join } from "node:path";
+import { join } from "node:path";
 import { homedir } from "node:os";
 import { parseArgs, ArgError } from "./args.ts";
 import { resolveConfig, ConfigError, EGRESS_DIR, type ResolvedConfig } from "./config.ts";
@@ -20,6 +20,7 @@ import { startSpinner } from "./spinner.ts";
 import { watchAllowFile, ensureAllowFile } from "./allowlistWatch.ts";
 import { defaultAllowFileBody } from "./network.ts";
 import { resolvePaths } from "./paths.ts";
+import { realpathAllowingMissing } from "./realpath.ts";
 import {
   createEgressRecorder,
   readEgressEvents,
@@ -276,8 +277,16 @@ function resolveCliConfig(args: ReturnType<typeof parseArgs>): ResolvedConfig {
     // so the config source can be redirected for testing or odd setups.
     homedir: process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir(),
     workspaceHostPath,
-    allowFileOverride: args.allowFile ? resolvePath(args.allowFile) : undefined,
-    userAllowFileOverride: args.userAllowFile ? resolvePath(args.userAllowFile) : undefined,
+    // Canonicalize the overrides the same way the workspace is realpath'd above.
+    // The containment guard in config.ts compares by lexical prefix, so a
+    // symlinked path component that resolves *into* the workspace would slip
+    // past it and let the agent rewrite the allow-file through the RW workspace
+    // mount — the exact thing the guard exists to prevent. realpath closes that
+    // gap (and tolerates an allow-file that doesn't exist yet).
+    allowFileOverride: args.allowFile ? realpathAllowingMissing(args.allowFile) : undefined,
+    userAllowFileOverride: args.userAllowFile
+      ? realpathAllowingMissing(args.userAllowFile)
+      : undefined,
   });
 }
 
