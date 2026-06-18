@@ -5,3 +5,4 @@ tmp/
 .DS_Store
 SESSION.md
 .agent-sandbox/allowed-hosts
+.claude/
