@@ -2,6 +2,7 @@
   "name": "agent-sandbox",
   "version": "0.1.0",
   "description": "Run an interactive Claude Code session inside a local microVM with your project mounted in.",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "agent-sandbox": "dist/cli.js"
