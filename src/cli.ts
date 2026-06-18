@@ -16,6 +16,7 @@ import { ensureImage, defaultDeps as ensureImageDeps, DependencyError } from "./
 import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
 import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
+import { startSpinner } from "./spinner.ts";
 import { watchAllowFile, ensureAllowFile } from "./allowlistWatch.ts";
 import { defaultAllowFileBody } from "./network.ts";
 import { resolvePaths } from "./paths.ts";
@@ -155,6 +156,8 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  logger.banner(formatStartup(cfg));
+
   logger.debug(`workspace: ${cfg.workspaceHostPath}`);
   logger.debug(`allowlist base (--allow-host): ${cfg.allowedHosts.join(", ") || "(none)"}`);
 
@@ -203,19 +206,59 @@ async function main(argv: string[]): Promise<number> {
     throw err;
   }
 
-  logger.debug("starting microVM…");
   // Record every egress decision to the JSONL log so denials (and reached
   // hosts) can be reviewed afterwards via `agent-sandbox egress`.
   const vmDeps = defaultCreateVmDeps();
   vmDeps.recordEgress = createEgressRecorder(cfg.egressLogDir, cfg.workspaceHostPath);
   logger.debug(`egress logs: ${cfg.egressLogDir}`);
-  const vm = await createVm(cfg, plan, allowlist, guestDir, vmDeps);
+
+  // Everything from here until claude paints is silent — booting the VM and
+  // then the seeding RPCs that block on the guest becoming ready — so spin
+  // across the whole span. runClaude's onLaunch stops it the instant before the
+  // pty attaches (claude owns the terminal then); the finally is the backstop.
+  const spinner = startSpinner("booting microVM…");
+  let vm: Awaited<ReturnType<typeof createVm>>;
   try {
-    return await runClaude(vm, cfg, plan, { logger, hostEnv: process.env });
+    vm = await createVm(cfg, plan, allowlist, guestDir, vmDeps);
+  } catch (err) {
+    spinner.stop();
+    throw err;
+  }
+
+  try {
+    return await runClaude(vm, cfg, plan, {
+      logger,
+      hostEnv: process.env,
+      onLaunch: () => spinner.stop(),
+    });
   } finally {
+    spinner.stop(); // idempotent backstop if runClaude threw before launch
     for (const stop of stopWatchers) stop();
     await vm.close();
   }
+}
+
+/**
+ * A tidy, aligned startup banner (stderr; stdout is reserved for the claude
+ * pty). ANSI styling only when stderr is a TTY, so piped/redirected output
+ * stays clean. Labels are padded to a common width for column alignment.
+ */
+function formatStartup(cfg: ResolvedConfig): string {
+  const tty = process.stderr.isTTY === true;
+  const bold = (s: string) => (tty ? `\x1b[1m${s}\x1b[0m` : s);
+  const dim = (s: string) => (tty ? `\x1b[2m${s}\x1b[0m` : s);
+  const rows: [string, string][] = [
+    ["workspace", cfg.workspaceHostPath],
+    ["resources", `${cfg.memory} memory · ${cfg.cpus} vCPUs`],
+    ["claude home", cfg.sandboxClaudeDir],
+  ];
+  const width = Math.max(...rows.map(([k]) => k.length));
+  return [
+    "",
+    bold("▌ agent-sandbox"),
+    ...rows.map(([k, v]) => `  ${dim(k.padEnd(width))}  ${v}`),
+    "",
+  ].join("\n");
 }
 
 /**

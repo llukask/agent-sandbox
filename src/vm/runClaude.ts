@@ -107,6 +107,13 @@ function shellQuote(value: string): string {
 export interface RunClaudeDeps {
   logger: Logger;
   hostEnv: NodeJS.ProcessEnv;
+  /**
+   * Called once, immediately before claude takes over the terminal. The boot
+   * RPCs below (seeding config, memory, the binary symlink) block until the
+   * guest is actually ready, so they — not VM.create — are the bulk of the
+   * wait; the caller uses this to stop its spinner just before the handover.
+   */
+  onLaunch?: () => void;
 }
 
 export async function runClaude(
@@ -122,6 +129,7 @@ export async function runClaude(
   const env = buildGuestEnv(deps.hostEnv, cfg.guestHome);
   const command = buildClaudeCommand(cfg.claudeArgs);
   deps.logger.debug(`launching: ${command.join(" ")}`);
+  deps.onLaunch?.(); // release the terminal right before the pty attaches
 
   try {
     // shell() allocates a pty and attaches host stdin/stdout/stderr (with
