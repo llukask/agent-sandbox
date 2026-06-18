@@ -54,10 +54,11 @@ Options:
                          the workspace; default: <ws>/.agent-sandbox/allowed-hosts,
                          mounted read-only so the agent can't edit it)
   --user-allow-file <p>  user-level allow-file shared across projects, watched
-                         (default: <config-dir>/agent-sandbox/allowed-hosts)
+                         (default: <config-dir>/allowed-hosts, i.e.
+                         ~/.config/agent-sandbox/allowed-hosts)
   --image-rebuild        force rebuild of the guest image
   --workspace <path>     directory to mount instead of the cwd
-  --state-dir <path>     override the image cache location
+  --state-dir <path>     override the state dir (images, egress logs, Claude home)
   --print-config         print the resolved config and exit
   -v, --verbose          verbose logging to stderr
   -h, --help             show this help
@@ -92,7 +93,7 @@ The image is built for the current workspace's overlay, so run it from the
 project (or pass --workspace) whose image.json you want applied.
 
   --workspace <path>     directory whose image overlay to apply (default: cwd)
-  --state-dir <path>     override the image cache location
+  --state-dir <path>     override the state dir (images, egress logs, Claude home)
   -v, --verbose          verbose logging to stderr (streams the docker build)
   -h, --help             show this help
 `;
