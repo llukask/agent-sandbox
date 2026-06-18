@@ -189,18 +189,18 @@ consequences worth knowing:
 
 1. A custom **Debian** (glibc) guest image is built once and cached under
    `~/.local/state/agent-sandbox/images/<fingerprint>/`: `docker build` bakes
-   Claude Code, git, and ripgrep into a `node:22-bookworm-slim` image (no root
-   needed), then gondolin turns it into VM assets with the kernel from Alpine's
-   `linux-virt`.
+   Claude Code (the native binary, via the official installer), git, and ripgrep
+   into a `debian:trixie-slim` image (no root needed), then gondolin turns it
+   into VM assets with the kernel from Alpine's `linux-virt`.
 2. The VM boots with `/workspace` → your cwd, and the sandbox Claude home
    (`<state-dir>/claude-home/.claude`) → the guest's `~/.claude`.
 3. The sandbox `.claude.json` is written into the guest after boot and read
    back before shutdown (gondolin mounts are directory-scoped, so the single
    file is handled via the guest FS API).
 4. `claude` runs as root in the guest (gondolin's FUSE mount is root-only) with
-   `IS_SANDBOX=1` (so `--dangerously-skip-permissions` is allowed) and
-   `NODE_EXTRA_CA_CERTS` pointed at gondolin's MITM CA so TLS to the Anthropic
-   API verifies.
+   `IS_SANDBOX=1` (so `--dangerously-skip-permissions` is allowed). TLS to the
+   Anthropic API verifies because gondolin's guest init exports `SSL_CERT_FILE`
+   (the system CAs plus its MITM CA) for every runtime.
 
 ## Customizing the guest image
 
@@ -214,6 +214,7 @@ optional, merged user-then-project):
 
 ```jsonc
 {
+  "baseImage": "ubuntu:24.04",                    // override the FROM (default: debian:trixie-slim)
   "packages": ["python3", "python3-pip", "jq"],  // apt packages (Debian base)
   "commands": ["pip install --break-system-packages ruff"], // extra RUN steps
   "env": { "MY_FLAG": "1" }                       // baked into the guest
@@ -221,17 +222,22 @@ optional, merged user-then-project):
 ```
 
 `packages` are Debian/apt names; `commands` become Dockerfile `RUN`s after the
-base setup. For total control (a different base, OCI image, etc.), build your
-own assets with `gondolin build` and point `GONDOLIN_GUEST_DIR` at them —
-agent-sandbox honors that and skips its own build.
+base setup. `baseImage` overrides the `FROM` line (default
+`debian:trixie-slim`); the layered locations are merged user-then-project and
+the last `baseImage` wins. Claude Code is installed as its native binary, so a
+custom base no longer needs Node — it just needs `apt` (for `packages`), `bash`,
+and `curl` + `ca-certificates` for the installer; a Debian/Ubuntu slim is the
+safe choice. For total control (a non-Debian base, custom OCI image, etc.),
+build your own assets with `gondolin build` and point `GONDOLIN_GUEST_DIR` at
+them — agent-sandbox honors that and skips its own build.
 
 ### Refreshing dependencies (`rebuild`)
 
 The image is cached by a fingerprint of its Dockerfile, so it's only rebuilt
 when that content changes. The Dockerfile pins no versions (`apt-get install`,
-`npm install -g @anthropic-ai/claude-code`), so an unchanged config keeps
-serving the *same* baked dependencies indefinitely — even `--image-rebuild`
-reuses docker's layer cache and won't pick up newer versions.
+and the Claude installer always fetches the latest binary), so an unchanged
+config keeps serving the *same* baked dependencies indefinitely — even
+`--image-rebuild` reuses docker's layer cache and won't pick up newer versions.
 
 To pull the latest claude and tools, run the `rebuild` subcommand. It forces a
 `docker build --no-cache`, re-packages the microVM assets, and exits without

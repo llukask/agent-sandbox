@@ -10,6 +10,7 @@ import type { VM } from "@earendil-works/gondolin";
 import type { ResolvedConfig } from "../config.ts";
 import type { ClaudeMountPlan } from "../claudeHome.ts";
 import type { Logger } from "../log.ts";
+import { GUEST_CLAUDE_BIN } from "../image/buildConfig.ts";
 
 /** Path where gondolin injects its MITM CA inside the guest. */
 export const GUEST_MITM_CA = "/etc/gondolin/mitm/ca.crt";
@@ -17,8 +18,8 @@ export const GUEST_MITM_CA = "/etc/gondolin/mitm/ca.crt";
 /**
  * Build the argv for vm.shell. Claude runs as root (gondolin's FUSE mount is
  * root-only, so a non-root user can't read the mounted credentials). We wrap
- * it in a login shell so /usr/local/bin (npm global bin) is on PATH, then
- * `exec` so claude inherits the pty directly.
+ * it in a login shell so /usr/local/bin (where the native claude binary is
+ * symlinked) is on PATH, then `exec` so claude inherits the pty directly.
  */
 export function buildClaudeCommand(claudeArgs: readonly string[]): string[] {
   const quotedArgs = claudeArgs.map(shellQuote).join(" ");
@@ -29,9 +30,10 @@ export function buildClaudeCommand(claudeArgs: readonly string[]): string[] {
 /**
  * Environment for the claude process.
  *
- * - NODE_EXTRA_CA_CERTS: claude is a Node app and Node ignores the system CA
- *   store, so this must point at gondolin's MITM CA or every TLS call
- *   (api.anthropic.com) fails verification.
+ * - NODE_EXTRA_CA_CERTS: belt-and-suspenders CA trust. The native claude binary
+ *   trusts gondolin's MITM CA via SSL_CERT_FILE (which gondolin's guest init
+ *   exports for every runtime), so TLS to api.anthropic.com verifies. We keep
+ *   this var too in case a runtime honors it but ignores the system store.
  * - IS_SANDBOX: tells claude it is sandboxed, which lets it accept
  *   `--dangerously-skip-permissions` despite running as root. The VM is the
  *   real safety boundary, so this is exactly the intended posture.
@@ -61,6 +63,7 @@ export async function runClaude(
   deps: RunClaudeDeps,
 ): Promise<number> {
   await seedConfig(vm, cfg, plan, deps.logger);
+  await linkClaudeBinary(vm, cfg.guestHome, deps.logger);
 
   const env = buildGuestEnv(deps.hostEnv, cfg.guestHome);
   const command = buildClaudeCommand(cfg.claudeArgs);
@@ -91,6 +94,27 @@ async function seedConfig(vm: VM, _cfg: ResolvedConfig, plan: ClaudeMountPlan, l
     await vm.fs.writeFile(spec.guestPath, content);
     await vm.exec(["chmod", spec.mode.toString(8), spec.guestPath]);
     log.debug(`seeded ${spec.guestPath} (${content.length} bytes)`);
+  }
+}
+
+/**
+ * Recreate the canonical `$HOME/.local/bin/claude` symlink each boot.
+ *
+ * The native installer's self-check (and `/doctor`) expect the binary at that
+ * path — it's where self-update writes. Our image installs it to a persistent
+ * /opt location instead, because gondolin remounts $HOME (/root) as a fresh
+ * tmpfs on every boot and the rootfs is read-only. `exec claude` resolves via
+ * the /usr/local/bin symlink baked into the image; this link exists purely to
+ * keep the self-check happy. Best-effort: a failure here must not block launch.
+ */
+async function linkClaudeBinary(vm: VM, guestHome: string, log: Logger): Promise<void> {
+  const link = `${guestHome}/.local/bin/claude`;
+  try {
+    await vm.exec(["mkdir", "-p", `${guestHome}/.local/bin`]);
+    await vm.exec(["ln", "-sf", GUEST_CLAUDE_BIN, link]);
+    log.debug(`linked ${link} -> ${GUEST_CLAUDE_BIN}`);
+  } catch (err) {
+    log.debug(`could not link claude binary (${link}): ${(err as Error).message}`);
   }
 }
 

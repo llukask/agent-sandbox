@@ -139,7 +139,7 @@ test("docker-builds the image, then points gondolin at it by tag", async () => {
     const r = await ensureImage(makeCfg(dir), {}, deps);
 
     assert.equal(dockerBuilds.length, 1);
-    assert.match(dockerBuilds[0].dockerfile, /^FROM node:.*bookworm/m);
+    assert.match(dockerBuilds[0].dockerfile, /^FROM debian:.*trixie/m);
     assert.equal(dockerBuilds[0].tag, r.imageTag);
 
     assert.equal(builds[0].oci!.image, r.imageTag);

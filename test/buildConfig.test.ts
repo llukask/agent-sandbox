@@ -3,13 +3,17 @@ import assert from "node:assert/strict";
 import { validateBuildConfig } from "@earendil-works/gondolin";
 import { buildDockerfile, buildGuestConfig, BASE_IMAGE } from "../src/image/buildConfig.ts";
 
-test("Dockerfile uses the Debian/glibc Node base and installs claude + tools", () => {
+test("Dockerfile uses the Debian/glibc base and installs claude + tools", () => {
   const df = buildDockerfile();
   assert.match(df, new RegExp(`^FROM ${BASE_IMAGE}`, "m"));
-  assert.match(BASE_IMAGE, /bookworm/); // Debian (glibc), not Alpine
+  assert.match(BASE_IMAGE, /debian.*trixie/); // Debian (glibc) slim, no Node
   assert.match(df, /apt-get install .*\bgit\b/);
   assert.match(df, /apt-get install .*\bripgrep\b/);
-  assert.match(df, /npm install -g @anthropic-ai\/claude-code/);
+  // claude is installed as the native binary, not via npm
+  assert.ok(!df.includes("npm install"));
+  assert.match(df, /claude\.ai\/install\.sh/);
+  assert.match(df, /ln -s \S+ \/usr\/local\/bin\/claude/); // launcher onto PATH
+  assert.match(df, /profile\.d\/claude-path\.sh/); // ~/.local/bin on PATH for /doctor
   assert.match(df, /\/etc\/gitconfig/);
 });
 
@@ -18,7 +22,14 @@ test("overlay packages join the apt install; commands become trailing RUNs", () 
   assert.match(df, /apt-get install .*\bjq\b.*\bpython3\b/);
   assert.match(df, /\bgit\b/); // base packages still present
   // overlay command runs after the claude install
-  assert.ok(df.indexOf("RUN pip install ruff") > df.indexOf("claude-code"));
+  assert.ok(df.indexOf("RUN pip install ruff") > df.indexOf("install.sh"));
+});
+
+test("overlay baseImage overrides the FROM line", () => {
+  const df = buildDockerfile({ baseImage: "ubuntu:24.04" });
+  assert.match(df, /^FROM ubuntu:24.04$/m);
+  assert.ok(!df.includes(BASE_IMAGE)); // the default base is not used
+  assert.match(df, /apt-get install/); // still bakes the same tooling on top
 });
 
 test("overlay env becomes ENV lines, quoted", () => {

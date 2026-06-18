@@ -4,9 +4,26 @@ import { parseImageOverlay, mergeOverlays, ImageOverlayError } from "../src/imag
 
 test("parses the supported fields and ignores unknown keys", () => {
   const o = parseImageOverlay(
-    JSON.stringify({ packages: ["jq"], commands: ["echo hi"], env: { A: "1" }, future: 42 }),
+    JSON.stringify({
+      baseImage: "ubuntu:24.04",
+      packages: ["jq"],
+      commands: ["echo hi"],
+      env: { A: "1" },
+      future: 42,
+    }),
   );
-  assert.deepEqual(o, { packages: ["jq"], commands: ["echo hi"], env: { A: "1" } });
+  assert.deepEqual(o, {
+    baseImage: "ubuntu:24.04",
+    packages: ["jq"],
+    commands: ["echo hi"],
+    env: { A: "1" },
+  });
+});
+
+test("rejects an empty or non-string baseImage", () => {
+  assert.throws(() => parseImageOverlay('{"baseImage":""}'), ImageOverlayError);
+  assert.throws(() => parseImageOverlay('{"baseImage":"  "}'), ImageOverlayError);
+  assert.throws(() => parseImageOverlay('{"baseImage":42}'), ImageOverlayError);
 });
 
 test("an empty object is a valid (no-op) overlay", () => {
@@ -29,6 +46,12 @@ test("mergeOverlays unions packages, concatenates commands in order, env later-w
   assert.deepEqual(merged.packages, ["a", "b", "c"]);
   assert.deepEqual(merged.commands, ["one", "two"]);
   assert.deepEqual(merged.env, { X: "project", Y: "u" });
+});
+
+test("mergeOverlays lets the later baseImage win", () => {
+  assert.equal(mergeOverlays([{ baseImage: "a:1" }, { baseImage: "b:2" }]).baseImage, "b:2");
+  // an overlay without baseImage does not clear an earlier one
+  assert.equal(mergeOverlays([{ baseImage: "a:1" }, { packages: ["jq"] }]).baseImage, "a:1");
 });
 
 test("mergeOverlays omits empty fields", () => {
