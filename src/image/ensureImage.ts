@@ -26,8 +26,12 @@ import type { Logger } from "../log.ts";
 import type { ImageOverlay } from "../imageOverlay.ts";
 
 export interface EnsureImageDeps {
-  /** build a Docker image from `dockerfile`, tagging it `tag` */
-  dockerBuild: (dockerfile: string, tag: string, verbose: boolean) => void;
+  /**
+   * build a Docker image from `dockerfile`, tagging it `tag`. `noCache` passes
+   * `--no-cache` so apt/npm layers are refetched instead of reused — that is
+   * the only way a rebuild actually picks up newer dependency versions.
+   */
+  dockerBuild: (dockerfile: string, tag: string, verbose: boolean, noCache: boolean) => void;
   /** the (slow) gondolin asset builder — injected for testing */
   buildAssets: typeof realBuildAssets;
   /** true if `command` is an executable on PATH — injected for testing */
@@ -68,6 +72,18 @@ export interface EnsureImageResult {
   rebuilt: boolean;
 }
 
+export interface EnsureImageOptions {
+  /** force a rebuild even when the fingerprint is already cached */
+  forceRebuild?: boolean;
+  /**
+   * pass `--no-cache` to docker so apt/npm dependencies are refetched rather
+   * than served from the layer cache. Used by `agent-sandbox rebuild` to pull
+   * newer dependency versions without any Dockerfile (and thus fingerprint)
+   * change.
+   */
+  noCache?: boolean;
+}
+
 const FINGERPRINT_FILE = "fingerprint.txt";
 
 export function defaultDeps(logger: Logger): EnsureImageDeps {
@@ -94,8 +110,8 @@ function commandOnPath(command: string): boolean {
 }
 
 /** Run `docker build` reading the Dockerfile from stdin (no build context). */
-function defaultDockerBuild(dockerfile: string, tag: string, verbose: boolean): void {
-  execFileSync("docker", ["build", "-t", tag, "-"], {
+function defaultDockerBuild(dockerfile: string, tag: string, verbose: boolean, noCache: boolean): void {
+  execFileSync("docker", ["build", ...(noCache ? ["--no-cache"] : []), "-t", tag, "-"], {
     input: dockerfile,
     stdio: ["pipe", verbose ? "inherit" : "ignore", "inherit"],
   });
@@ -120,6 +136,7 @@ export async function ensureImage(
   cfg: ResolvedConfig,
   overlay: ImageOverlay,
   deps: EnsureImageDeps,
+  opts: EnsureImageOptions = {},
 ): Promise<EnsureImageResult> {
   const { dockerfile, arch, fingerprint: fp, imageTag } = imageIdentity(
     overlay,
@@ -129,7 +146,8 @@ export async function ensureImage(
   const guestDir = join(imageDir, "assets");
   const fpFile = join(imageDir, FINGERPRINT_FILE);
 
-  if (!cfg.imageRebuild && isCached(guestDir, fpFile, fp)) {
+  const forceRebuild = cfg.imageRebuild || opts.forceRebuild === true;
+  if (!forceRebuild && isCached(guestDir, fpFile, fp)) {
     deps.logger.debug(`reusing cached image ${fp}`);
     return { guestDir, fingerprint: fp, imageTag, rebuilt: false };
   }
@@ -146,14 +164,16 @@ export async function ensureImage(
   }
 
   deps.logger.info(
-    cfg.imageRebuild
-      ? "rebuilding guest image (--image-rebuild)…"
-      : "building guest image (first run for this config; this can take a few minutes)…",
+    opts.noCache
+      ? "rebuilding guest image from scratch (--no-cache; refreshing dependencies)…"
+      : forceRebuild
+        ? "rebuilding guest image (--image-rebuild)…"
+        : "building guest image (first run for this config; this can take a few minutes)…",
   );
 
   // Stage 1: bake the Debian image with docker (no root needed).
   deps.logger.info("[1/2] building base image with docker…");
-  deps.dockerBuild(dockerfile, imageTag, cfg.verbose);
+  deps.dockerBuild(dockerfile, imageTag, cfg.verbose, opts.noCache === true);
 
   // Stage 2: gondolin turns the prebuilt image into VM assets (export rootfs,
   // fetch kernel, build the ext4 disk + initramfs). This is the step that used

@@ -27,18 +27,18 @@ function makeCfg(stateDir: string, argv: string[] = []) {
 interface Recorder {
   deps: EnsureImageDeps;
   builds: BuildConfig[];
-  dockerBuilds: { dockerfile: string; tag: string }[];
+  dockerBuilds: { dockerfile: string; tag: string; noCache: boolean }[];
 }
 
 function countingDeps(): Recorder {
   const builds: BuildConfig[] = [];
-  const dockerBuilds: { dockerfile: string; tag: string }[] = [];
+  const dockerBuilds: { dockerfile: string; tag: string; noCache: boolean }[] = [];
   const deps: EnsureImageDeps = {
     gondolinVersion: "test-1",
     logger: createLogger(false),
     commandExists: () => true,
-    dockerBuild: (dockerfile, tag) => {
-      dockerBuilds.push({ dockerfile, tag });
+    dockerBuild: (dockerfile, tag, _verbose, noCache) => {
+      dockerBuilds.push({ dockerfile, tag, noCache });
     },
     buildAssets: async (config, options) => {
       builds.push(config);
@@ -106,6 +106,25 @@ test("--image-rebuild forces a rebuild even when cached", async () => {
     await ensureImage(makeCfg(dir), {}, deps);
     await ensureImage(makeCfg(dir, ["--image-rebuild"]), {}, deps);
     assert.equal(builds.length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// `agent-sandbox rebuild` passes forceRebuild + noCache: it must rebuild even
+// when cached, and docker must run --no-cache so dependencies are refetched
+// (a plain rebuild reuses the layer cache and leaves deps stale).
+test("forceRebuild + noCache rebuilds a cached image with docker --no-cache", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const { deps, builds, dockerBuilds } = countingDeps();
+    await ensureImage(makeCfg(dir), {}, deps);
+    assert.equal(dockerBuilds[0].noCache, false, "first build uses the cache");
+
+    const r = await ensureImage(makeCfg(dir), {}, deps, { forceRebuild: true, noCache: true });
+    assert.equal(builds.length, 2, "should rebuild despite the cache hit");
+    assert.equal(r.rebuilt, true);
+    assert.equal(dockerBuilds[1].noCache, true, "rebuild must bypass docker's layer cache");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

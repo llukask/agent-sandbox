@@ -225,6 +225,23 @@ base setup. For total control (a different base, OCI image, etc.), build your
 own assets with `gondolin build` and point `GONDOLIN_GUEST_DIR` at them —
 agent-sandbox honors that and skips its own build.
 
+### Refreshing dependencies (`rebuild`)
+
+The image is cached by a fingerprint of its Dockerfile, so it's only rebuilt
+when that content changes. The Dockerfile pins no versions (`apt-get install`,
+`npm install -g @anthropic-ai/claude-code`), so an unchanged config keeps
+serving the *same* baked dependencies indefinitely — even `--image-rebuild`
+reuses docker's layer cache and won't pick up newer versions.
+
+To pull the latest claude and tools, run the `rebuild` subcommand. It forces a
+`docker build --no-cache`, re-packages the microVM assets, and exits without
+starting a session:
+
+```console
+$ agent-sandbox rebuild           # update deps for the cwd's image overlay
+$ agent-sandbox rebuild -v        # stream the docker build
+```
+
 ## Development
 
 - `npm test` — fast unit tests (`node:test`); no VM required.

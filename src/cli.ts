@@ -33,6 +33,7 @@ import { createLogger, type Logger } from "./log.ts";
 const HELP = `agent-sandbox — run Claude Code inside a local microVM
 
 Usage: agent-sandbox [options] [-- <claude args>]
+       agent-sandbox rebuild [options]             rebuild the image, refreshing deps
        agent-sandbox egress [--allowed] [--json]   review logged egress
 
 The current directory is mounted read-write into the VM as /workspace and
@@ -62,11 +63,36 @@ Options:
 Anything after -- is forwarded verbatim to claude, e.g.:
   agent-sandbox -- --dangerously-skip-permissions
 
-Subcommand:
+Subcommands:
+  rebuild                rebuild the guest image from scratch (docker
+                         --no-cache), refreshing apt/npm dependencies — claude
+                         and the baked tools — to their latest versions, then
+                         exit without starting a session. Unlike
+                         --image-rebuild, it does not reuse docker's layer
+                         cache, so dependencies actually update.
   egress                 show hosts the sandbox denied (the usual cause of a
                          failed request); --allowed shows reached hosts
                          instead, --json emits the raw summary, --clear wipes
                          the log.
+`;
+
+const REBUILD_HELP = `agent-sandbox rebuild — rebuild the guest image, refreshing dependencies
+
+Usage: agent-sandbox rebuild [options]
+
+Forces a from-scratch image build (docker build --no-cache) and re-packages
+the microVM assets, then exits without starting a session. Use it to pull
+newer versions of the baked-in dependencies (claude, git, ripgrep, …) — a
+plain run reuses the cached image, and --image-rebuild reuses docker's layer
+cache, so neither updates dependencies on its own.
+
+The image is built for the current workspace's overlay, so run it from the
+project (or pass --workspace) whose image.json you want applied.
+
+  --workspace <path>     directory whose image overlay to apply (default: cwd)
+  --state-dir <path>     override the image cache location
+  -v, --verbose          verbose logging to stderr (streams the docker build)
+  -h, --help             show this help
 `;
 
 const EGRESS_HELP = `agent-sandbox egress — review logged egress decisions
@@ -85,9 +111,10 @@ allow-file to permit it.
 `;
 
 async function main(argv: string[]): Promise<number> {
-  // The only subcommand. Everything else is the default "run a sandbox" flow;
-  // claude's own args live after `--`, so a leading bare word is ours.
+  // Subcommands. Everything else is the default "run a sandbox" flow; claude's
+  // own args live after `--`, so a leading bare word is ours.
   if (argv[0] === "egress") return runEgressCommand(argv.slice(1));
+  if (argv[0] === "rebuild") return runRebuildCommand(argv.slice(1));
 
   let args;
   try {
@@ -107,17 +134,7 @@ async function main(argv: string[]): Promise<number> {
 
   let cfg: ResolvedConfig;
   try {
-    const workspaceHostPath = realpathSync(args.workspace ?? process.cwd());
-    cfg = resolveConfig({
-      args,
-      env: process.env,
-      // Prefer $HOME (where the user's config lives) over the passwd entry,
-      // so the config source can be redirected for testing or odd setups.
-      homedir: process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir(),
-      workspaceHostPath,
-      allowFileOverride: args.allowFile ? resolvePath(args.allowFile) : undefined,
-      userAllowFileOverride: args.userAllowFile ? resolvePath(args.userAllowFile) : undefined,
-    });
+    cfg = resolveCliConfig(args);
   } catch (err) {
     if (err instanceof ConfigError) {
       process.stderr.write(`agent-sandbox: ${err.message}\n`);
@@ -199,6 +216,89 @@ async function main(argv: string[]): Promise<number> {
   } finally {
     for (const stop of stopWatchers) stop();
     await vm.close();
+  }
+}
+
+/**
+ * Resolve parsed args into a validated config, doing the host-side IO (cwd
+ * realpath, home + allow-file path resolution) the pure config layer can't.
+ * Shared by the default run flow and the `rebuild` subcommand. Throws
+ * ConfigError, which callers map to a clean message + exit 2.
+ */
+function resolveCliConfig(args: ReturnType<typeof parseArgs>): ResolvedConfig {
+  const workspaceHostPath = realpathSync(args.workspace ?? process.cwd());
+  return resolveConfig({
+    args,
+    env: process.env,
+    // Prefer $HOME (where the user's config lives) over the passwd entry,
+    // so the config source can be redirected for testing or odd setups.
+    homedir: process.env.HOME && process.env.HOME.length > 0 ? process.env.HOME : homedir(),
+    workspaceHostPath,
+    allowFileOverride: args.allowFile ? resolvePath(args.allowFile) : undefined,
+    userAllowFileOverride: args.userAllowFile ? resolvePath(args.userAllowFile) : undefined,
+  });
+}
+
+/**
+ * `agent-sandbox rebuild`: force a from-scratch image build with docker
+ * --no-cache so the baked-in dependencies (claude, git, ripgrep, …) are
+ * refetched at their current versions, then exit without starting a session.
+ * A normal run reuses the cached image and --image-rebuild reuses docker's
+ * layer cache, so this is the only path that actually updates dependencies.
+ */
+async function runRebuildCommand(argv: string[]): Promise<number> {
+  let args;
+  try {
+    args = parseArgs(argv);
+  } catch (err) {
+    if (err instanceof ArgError) {
+      process.stderr.write(`agent-sandbox rebuild: ${err.message}\n\n${REBUILD_HELP}`);
+      return 2;
+    }
+    throw err;
+  }
+
+  if (args.help) {
+    process.stdout.write(REBUILD_HELP);
+    return 0;
+  }
+
+  let cfg: ResolvedConfig;
+  try {
+    cfg = resolveCliConfig(args);
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      return 2;
+    }
+    throw err;
+  }
+
+  const logger = createLogger(cfg.verbose);
+  let overlay: ImageOverlay;
+  try {
+    overlay = loadImageOverlay(cfg.imageOverlayFiles, logger);
+  } catch (err) {
+    if (err instanceof ConfigError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      return 2;
+    }
+    throw err;
+  }
+
+  try {
+    const result = await ensureImage(cfg, overlay, ensureImageDeps(logger), {
+      forceRebuild: true,
+      noCache: true,
+    });
+    process.stdout.write(`Guest image rebuilt with refreshed dependencies (${result.fingerprint}).\n`);
+    return 0;
+  } catch (err) {
+    if (err instanceof DependencyError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      return 2;
+    }
+    throw err;
   }
 }
 
