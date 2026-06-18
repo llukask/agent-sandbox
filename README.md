@@ -183,6 +183,45 @@ Claude Code is installed as its native binary, so a custom base just needs
 `apt`, `bash`, and `curl` + `ca-certificates` for the installer — a
 Debian/Ubuntu slim is the safe choice.
 
+### Replicating a Nix flake devShell
+
+If your project defines its toolchain with a flake `devShell`, agent-sandbox can
+replicate it inside the guest. Opt in with the `devShell` key in `image.json` or
+the `--flake` flag (the flag wins):
+
+```jsonc
+// .agent-sandbox/image.json
+{ "devShell": "." }          // or ".#dev" to pick a named devShell
+```
+
+```console
+$ agent-sandbox --flake .          # one-off, overrides image.json
+```
+
+The devShell is realized **at image-build time** (host-side, during the
+`docker build`, where the network isn't allowlist-gated): a throwaway
+`nixos/nix` build stage builds the shell's inputs, `nix print-dev-env` captures
+its environment into `/etc/profile.d`, and the realized store closure is copied
+into the guest. So the VM boots with the toolchain already on `PATH` — there's
+no nix daemon at runtime, the rootfs stays read-only, and the egress allowlist
+is untouched (all fetching happened during the build). Editing `flake.nix` or
+`flake.lock` changes the image fingerprint, so the next run rebuilds.
+
+Phase 1 has a few limits, by design:
+
+- **Workspace-root flake only.** The reference must be `"."` or `".#<shell>"`;
+  the `flake.nix` + `flake.lock` are injected into the build, so a flake in a
+  subdirectory or a flake that imports sibling `.nix` files or self-references
+  `path:./.` isn't supported yet. Toolchain devShells (`buildInputs = [ … ]`)
+  are the sweet spot.
+- **A committed `flake.lock` is required** — it pins the inputs (the build is
+  otherwise non-reproducible) and is what keys the image cache.
+- **Build-time snapshot.** The devShell is frozen at build time; your live
+  source still arrives via the `/workspace` mount, but a `shellHook` that builds
+  the project won't see live edits.
+- **Bigger images / slower first build.** The copied Nix store closure adds size
+  and the first build downloads + builds it. Run with `-v` to stream progress.
+
 ### Refreshing dependencies (`rebuild`)
 
 The image is cached by a fingerprint of its Dockerfile, which pins no versions,

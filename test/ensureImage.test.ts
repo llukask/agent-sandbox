@@ -167,6 +167,43 @@ test("a different image overlay produces a different fingerprint", async () => {
   }
 });
 
+// The flake is baked into the Dockerfile (base64), so it MUST change the
+// fingerprint — that is how editing flake.nix/flake.lock triggers a rebuild —
+// and a flake build must docker-build the nix builder stage.
+test("a flake devShell changes the fingerprint and bakes a nix stage", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const plain = countingDeps();
+    const r1 = await ensureImage(makeCfg(dir), {}, plain.deps);
+
+    const withFlake = countingDeps();
+    const flake = { attr: "default", flakeNix: "{ outputs = _: {}; }", flakeLock: '{"nodes":{}}' };
+    const r2 = await ensureImage(
+      makeCfg(mkdtempSync(join(tmpdir(), "as-img-"))),
+      {},
+      withFlake.deps,
+      {},
+      flake,
+    );
+
+    assert.notEqual(r1.fingerprint, r2.fingerprint);
+    assert.match(withFlake.dockerBuilds[0].dockerfile, /FROM nixos\/nix:\S+ AS devshell/);
+
+    // A different flake.lock must rebuild under a new key.
+    const relocked = countingDeps();
+    const r3 = await ensureImage(
+      makeCfg(mkdtempSync(join(tmpdir(), "as-img-"))),
+      {},
+      relocked.deps,
+      {},
+      { ...flake, flakeLock: '{"nodes":{"nixpkgs":{}}}' },
+    );
+    assert.notEqual(r2.fingerprint, r3.fingerprint);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Guard: a gondolin version bump must invalidate the cache.
 test("a different gondolin version triggers a rebuild under a new key", async () => {
   const dir = mkdtempSync(join(tmpdir(), "as-img-"));

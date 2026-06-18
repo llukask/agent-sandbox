@@ -17,6 +17,8 @@ export interface ParsedArgs {
   allowFile?: string;
   userAllowFile?: string;
   stateDir?: string;
+  /** flake `devShell` reference to replicate in the guest, e.g. "." or ".#dev" */
+  flake?: string;
   printConfig: boolean;
   verbose: boolean;
   help: boolean;
@@ -45,6 +47,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
         "allow-file": { type: "string" },
         "user-allow-file": { type: "string" },
         "state-dir": { type: "string" },
+        flake: { type: "string" },
         "print-config": { type: "boolean" },
         verbose: { type: "boolean", short: "v" },
         help: { type: "boolean", short: "h" },
@@ -64,6 +67,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     allowFile: v["allow-file"],
     userAllowFile: v["user-allow-file"],
     stateDir: v["state-dir"],
+    flake: v.flake,
     printConfig: v["print-config"] ?? false,
     verbose: v.verbose ?? false,
     help: v.help ?? false,

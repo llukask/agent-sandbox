@@ -30,6 +30,7 @@ import {
   type EgressDecision,
 } from "./egressLog.ts";
 import { parseImageOverlay, mergeOverlays, type ImageOverlay } from "./imageOverlay.ts";
+import { resolveFlake, FlakeError, type ResolvedFlake } from "./flake.ts";
 import { createLogger, type Logger } from "./log.ts";
 
 const HELP = `agent-sandbox — run Claude Code inside a local microVM
@@ -57,6 +58,10 @@ Options:
                          (default: <config-dir>/allowed-hosts, i.e.
                          ~/.config/agent-sandbox/allowed-hosts)
   --image-rebuild        force rebuild of the guest image
+  --flake <ref>          replicate a flake devShell in the guest, baked at image
+                         build time (e.g. "." or ".#dev"). Overrides an
+                         image.json "devShell". Requires a committed flake.lock;
+                         phase 1 supports the workspace-root flake only.
   --workspace <path>     directory to mount instead of the cwd
   --state-dir <path>     override the state dir (images, egress logs, Claude home)
   --print-config         print the resolved config and exit
@@ -93,6 +98,8 @@ The image is built for the current workspace's overlay, so run it from the
 project (or pass --workspace) whose image.json you want applied.
 
   --workspace <path>     directory whose image overlay to apply (default: cwd)
+  --flake <ref>          replicate a flake devShell in the guest (e.g. "." or
+                         ".#dev"); overrides an image.json "devShell"
   --state-dir <path>     override the state dir (images, egress logs, Claude home)
   -v, --verbose          verbose logging to stderr (streams the docker build)
   -h, --help             show this help
@@ -196,9 +203,20 @@ async function main(argv: string[]): Promise<number> {
     }
     throw err;
   }
+  let flake: ResolvedFlake | undefined;
+  try {
+    flake = loadFlake(cfg, overlay, logger);
+  } catch (err) {
+    if (err instanceof FlakeError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      for (const stop of stopWatchers) stop();
+      return 2;
+    }
+    throw err;
+  }
   let guestDir: string;
   try {
-    ({ guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger)));
+    ({ guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger), {}, flake));
   } catch (err) {
     if (err instanceof DependencyError) {
       process.stderr.write(`agent-sandbox: ${err.message}\n`);
@@ -328,10 +346,12 @@ async function runRebuildCommand(argv: string[]): Promise<number> {
 
   const logger = createLogger(cfg.verbose);
   let overlay: ImageOverlay;
+  let flake: ResolvedFlake | undefined;
   try {
     overlay = loadImageOverlay(cfg.imageOverlayFiles, logger);
+    flake = loadFlake(cfg, overlay, logger);
   } catch (err) {
-    if (err instanceof ConfigError) {
+    if (err instanceof ConfigError || err instanceof FlakeError) {
       process.stderr.write(`agent-sandbox: ${err.message}\n`);
       return 2;
     }
@@ -342,7 +362,7 @@ async function runRebuildCommand(argv: string[]): Promise<number> {
     const result = await ensureImage(cfg, overlay, ensureImageDeps(logger), {
       forceRebuild: true,
       noCache: true,
-    });
+    }, flake);
     process.stdout.write(`Guest image rebuilt with refreshed dependencies (${result.fingerprint}).\n`);
     return 0;
   } catch (err) {
@@ -423,6 +443,31 @@ function loadImageOverlay(paths: readonly string[], logger: Logger): ImageOverla
     }
   }
   return mergeOverlays(overlays);
+}
+
+/**
+ * Resolve the flake devShell to replicate in the guest, if one was requested
+ * via `--flake` (preferred) or an `image.json` `devShell`. Reads `flake.nix` +
+ * `flake.lock` from the workspace root. Returns undefined when no devShell is
+ * requested; throws FlakeError on an unsupported reference or missing files
+ * (the caller maps it to a clean exit).
+ */
+function loadFlake(
+  cfg: ResolvedConfig,
+  overlay: ImageOverlay,
+  logger: Logger,
+): ResolvedFlake | undefined {
+  const ref = cfg.flakeRef ?? overlay.devShell;
+  if (!ref) return undefined;
+  const flake = resolveFlake(ref, (name) => {
+    try {
+      return readFileSync(join(cfg.workspaceHostPath, name), "utf8");
+    } catch {
+      return null;
+    }
+  });
+  logger.debug(`flake devShell: ${ref} (attr ${flake.attr})`);
+  return flake;
 }
 
 main(process.argv.slice(2))

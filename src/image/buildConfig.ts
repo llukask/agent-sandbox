@@ -14,6 +14,7 @@
  */
 import type { BuildConfig, Architecture } from "@earendil-works/gondolin";
 import type { ImageOverlay } from "../imageOverlay.ts";
+import type { ResolvedFlake } from "../flake.ts";
 
 /**
  * Debian trixie (glibc) base. Multi-arch. No Node needed: Claude Code is
@@ -45,12 +46,34 @@ export const GUEST_CLAUDE_BIN = `${GUEST_CLAUDE_INSTALL_HOME}/.local/bin/claude`
 export const GUEST_README_PATH = "/etc/agent-sandbox/README.md";
 
 /**
- * Generate the Dockerfile for the guest image. Deterministic for a given
- * overlay, so it can be fingerprinted to key the build cache.
+ * Official Nix image used as a throwaway build stage to realize a flake
+ * devShell (see flakeBuilderStage). Pinning the tag is avoided for the same
+ * reason the Debian base and apt versions aren't pinned: `agent-sandbox
+ * rebuild` (docker --no-cache) is the documented way to refresh, and the tag
+ * string is folded into the fingerprint regardless.
  */
-export function buildDockerfile(overlay: ImageOverlay = {}, readme?: string): string {
+export const NIX_BUILDER_IMAGE = "nixos/nix:latest";
+
+/** Where the captured devShell environment is sourced by the login shell. */
+export const DEVSHELL_ENV_FILE = "/etc/profile.d/20-devshell.sh";
+
+/**
+ * Generate the Dockerfile for the guest image. Deterministic for a given
+ * overlay (and flake), so it can be fingerprinted to key the build cache.
+ *
+ * When a flake is given, a `nixos/nix` builder stage realizes its devShell and
+ * captures the environment; the final stage copies the realized store closure
+ * and the env script in. All of that happens host-side at build time, so the
+ * runtime rootfs stays read-only and the egress allowlist is untouched.
+ */
+export function buildDockerfile(
+  overlay: ImageOverlay = {},
+  readme?: string,
+  flake?: ResolvedFlake,
+): string {
   const packages = dedupe([...BASE_APT_PACKAGES, ...(overlay.packages ?? [])]);
   const lines = [
+    ...(flake ? flakeBuilderStage(flake) : []),
     `FROM ${overlay.baseImage ?? BASE_IMAGE}`,
     ...Object.entries(overlay.env ?? {}).map(([k, v]) => `ENV ${k}=${dockerQuote(v)}`),
     `RUN apt-get update \\`,
@@ -80,9 +103,48 @@ export function buildDockerfile(overlay: ImageOverlay = {}, readme?: string): st
     // base64 rather than COPY. Folds into the fingerprint, so README edits
     // rebuild. base64 is in coreutils (present in the Debian base).
     ...(readme ? [readmeRun(readme)] : []),
+    // Pull the realized devShell into the final image before overlay commands,
+    // so those commands can use the shell's tools if they want to.
+    ...(flake ? flakeCopyLines() : []),
     ...(overlay.commands ?? []).map((c) => `RUN ${c}`),
   ];
   return lines.join("\n") + "\n";
+}
+
+/**
+ * A `nixos/nix` build stage that realizes the flake's devShell and captures its
+ * environment. The flake files are base64-injected (no build context is sent,
+ * same as the README), so this only works for a self-contained workspace-root
+ * flake. `print-dev-env` builds the devShell's inputs as a side effect and
+ * emits bash that reproduces its environment; we append the guest's system
+ * dirs to PATH so git/ripgrep and the baked `claude` launcher in
+ * /usr/local/bin stay resolvable alongside the (earlier, higher-priority)
+ * devShell tools.
+ */
+function flakeBuilderStage(flake: ResolvedFlake): string[] {
+  const ref = `path:/flake#${flake.attr}`;
+  const nix = `nix --extra-experimental-features 'nix-command flakes'`;
+  return [
+    `FROM ${NIX_BUILDER_IMAGE} AS devshell`,
+    `RUN mkdir -p /flake`,
+    base64WriteRun(flake.flakeNix, "/flake/flake.nix"),
+    base64WriteRun(flake.flakeLock, "/flake/flake.lock"),
+    `RUN ${nix} print-dev-env '${ref}' > /devshell-env.sh \\`,
+    ` && printf 'export PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"\\n' >> /devshell-env.sh`,
+  ];
+}
+
+/**
+ * Copy the realized store closure (read-only at runtime, exactly how Nix wants
+ * it) and the captured devShell env from the builder stage into the final
+ * image. The env script lands in profile.d so the `bash -lc` that launches
+ * claude sources it; `20-` orders it before claude-path.sh.
+ */
+function flakeCopyLines(): string[] {
+  return [
+    `COPY --from=devshell /nix /nix`,
+    `COPY --from=devshell /devshell-env.sh ${DEVSHELL_ENV_FILE}`,
+  ];
 }
 
 export interface GuestConfigOptions {
@@ -121,9 +183,23 @@ function dockerQuote(value: string): string {
  * shell-safe inside single quotes, and `printf %s` adds no trailing newline.
  */
 function readmeRun(readme: string): string {
-  const b64 = Buffer.from(readme, "utf8").toString("base64");
   const dir = GUEST_README_PATH.slice(0, GUEST_README_PATH.lastIndexOf("/"));
-  return `RUN mkdir -p ${dir} && printf %s '${b64}' | base64 -d > ${GUEST_README_PATH}`;
+  return `RUN mkdir -p ${dir} && ${base64WritePipe(readme, GUEST_README_PATH)}`;
+}
+
+/**
+ * A `RUN` that writes `content` to `path` via base64 (decoded in the guest),
+ * avoiding any escaping of the content. Used to inject files when no docker
+ * build context is sent (the Dockerfile is piped via stdin). Assumes the parent
+ * dir already exists.
+ */
+function base64WriteRun(content: string, path: string): string {
+  return `RUN ${base64WritePipe(content, path)}`;
+}
+
+function base64WritePipe(content: string, path: string): string {
+  const b64 = Buffer.from(content, "utf8").toString("base64");
+  return `printf %s '${b64}' | base64 -d > ${path}`;
 }
 
 function dedupe(items: readonly string[]): string[] {

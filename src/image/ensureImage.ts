@@ -24,6 +24,7 @@ import { buildDockerfile, buildGuestConfig } from "./buildConfig.ts";
 import { fingerprint } from "./fingerprint.ts";
 import type { Logger } from "../log.ts";
 import type { ImageOverlay } from "../imageOverlay.ts";
+import type { ResolvedFlake } from "../flake.ts";
 
 export interface EnsureImageDeps {
   /**
@@ -127,9 +128,10 @@ function defaultDockerBuild(dockerfile: string, tag: string, verbose: boolean, n
 export function imageIdentity(
   overlay: ImageOverlay,
   gondolinVersion: string,
+  flake?: ResolvedFlake,
 ): { dockerfile: string; arch: Architecture; fingerprint: string; imageTag: string } {
   const arch = getDefaultArch();
-  const dockerfile = buildDockerfile(overlay, readPackagedReadme() ?? undefined);
+  const dockerfile = buildDockerfile(overlay, readPackagedReadme() ?? undefined, flake);
   const fp = fingerprint({ dockerfile, arch }, gondolinVersion);
   return { dockerfile, arch, fingerprint: fp, imageTag: `agent-sandbox-guest:${fp}` };
 }
@@ -153,10 +155,12 @@ export async function ensureImage(
   overlay: ImageOverlay,
   deps: EnsureImageDeps,
   opts: EnsureImageOptions = {},
+  flake?: ResolvedFlake,
 ): Promise<EnsureImageResult> {
   const { dockerfile, arch, fingerprint: fp, imageTag } = imageIdentity(
     overlay,
     deps.gondolinVersion,
+    flake,
   );
   const imageDir = join(cfg.stateDir, "images", fp);
   const guestDir = join(imageDir, "assets");

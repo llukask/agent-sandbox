@@ -29,6 +29,11 @@ test("collects scalar flags and the -v short form", () => {
   assert.equal(a.verbose, true);
 });
 
+test("--flake captures the devShell reference", () => {
+  assert.equal(parseArgs(["--flake", ".#dev"]).flake, ".#dev");
+  assert.equal(parseArgs([]).flake, undefined);
+});
+
 test("an unknown flag before -- is a hard error", () => {
   assert.throws(() => parseArgs(["--nope"]), ArgError);
 });

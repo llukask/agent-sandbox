@@ -51,6 +51,43 @@ test("overlay env becomes ENV lines, quoted", () => {
   assert.match(df, /^ENV BAR="x"$/m);
 });
 
+test("a flake adds a nix builder stage that bakes the devShell in", () => {
+  const flake = {
+    attr: "dev",
+    flakeNix: "{ outputs = _: {}; }",
+    flakeLock: '{"nodes":{}}',
+  };
+  const df = buildDockerfile({}, undefined, flake);
+
+  // A throwaway nixos/nix stage realizes and captures the devShell.
+  assert.match(df, /^FROM nixos\/nix:\S+ AS devshell$/m);
+  assert.match(df, /print-dev-env 'path:\/flake#dev'/);
+  // The flake files are base64-injected (no build context is sent).
+  assert.ok(df.includes(Buffer.from(flake.flakeNix, "utf8").toString("base64")));
+  assert.ok(df.includes(Buffer.from(flake.flakeLock, "utf8").toString("base64")));
+  // The realized closure + captured env are copied into the final image.
+  assert.match(df, /^COPY --from=devshell \/nix \/nix$/m);
+  assert.match(df, /COPY --from=devshell \/devshell-env\.sh \/etc\/profile\.d\/20-devshell\.sh/);
+  // The final guest image still bakes claude + tools as usual.
+  assert.match(df, /claude\.ai\/install\.sh/);
+
+  // The builder stage precedes the final FROM, whose COPY pulls from it.
+  assert.ok(df.indexOf("AS devshell") < df.indexOf("FROM debian"));
+  assert.ok(df.indexOf("FROM debian") < df.indexOf("COPY --from=devshell"));
+});
+
+test("no flake means no nix stage (identical to before)", () => {
+  const df = buildDockerfile();
+  assert.ok(!df.includes("nixos/nix"));
+  assert.ok(!df.includes("devshell"));
+  assert.ok(!df.includes("print-dev-env"));
+});
+
+test("the flake builder respects a non-default devShell attribute", () => {
+  const df = buildDockerfile({}, undefined, { attr: "default", flakeNix: "{}", flakeLock: "{}" });
+  assert.match(df, /print-dev-env 'path:\/flake#default'/);
+});
+
 // claude runs as root (FUSE mount is root-only), so no guest user is created.
 test("does not create a guest user", () => {
   const df = buildDockerfile();

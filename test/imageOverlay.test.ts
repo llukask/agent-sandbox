@@ -48,6 +48,18 @@ test("mergeOverlays unions packages, concatenates commands in order, env later-w
   assert.deepEqual(merged.env, { X: "project", Y: "u" });
 });
 
+test("parses and validates the devShell field", () => {
+  assert.equal(parseImageOverlay('{"devShell":".#dev"}').devShell, ".#dev");
+  assert.throws(() => parseImageOverlay('{"devShell":""}'), ImageOverlayError);
+  assert.throws(() => parseImageOverlay('{"devShell":42}'), ImageOverlayError);
+});
+
+test("mergeOverlays lets the later devShell win", () => {
+  assert.equal(mergeOverlays([{ devShell: "." }, { devShell: ".#dev" }]).devShell, ".#dev");
+  // an overlay without devShell does not clear an earlier one
+  assert.equal(mergeOverlays([{ devShell: "." }, { packages: ["jq"] }]).devShell, ".");
+});
+
 test("mergeOverlays lets the later baseImage win", () => {
   assert.equal(mergeOverlays([{ baseImage: "a:1" }, { baseImage: "b:2" }]).baseImage, "b:2");
   // an overlay without baseImage does not clear an earlier one

@@ -62,6 +62,12 @@ export interface ResolvedConfig {
   allowConfigMountHostDir?: string;
   /** host paths of the image-overlay files to read (user, then project) */
   imageOverlayFiles: string[];
+  /**
+   * Flake `devShell` reference from `--flake` / `AGENT_SANDBOX_FLAKE`. Overrides
+   * an `image.json` `devShell`; resolved (files read from the workspace) in the
+   * CLI. Undefined when no flake devShell is requested.
+   */
+  flakeRef?: string;
   /** dir (under the state dir) of the rotated daily egress logs */
   egressLogDir: string;
 }
@@ -159,6 +165,7 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     userAllowFile,
     allowConfigMountHostDir,
     imageOverlayFiles,
+    flakeRef: args.flake ?? env.AGENT_SANDBOX_FLAKE,
     egressLogDir: join(stateDir, EGRESS_DIR),
   };
 }

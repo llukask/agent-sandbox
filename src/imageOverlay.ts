@@ -23,6 +23,12 @@ export interface ImageOverlay {
   commands?: string[];
   /** environment variables baked into the guest image */
   env?: Record<string, string>;
+  /**
+   * A flake `devShell` reference to replicate inside the guest, e.g. `"."` or
+   * `".#dev"`. The shell is realized at image-build time and its environment
+   * baked in (see flake.ts). Phase 1 supports the workspace-root flake only.
+   */
+  devShell?: string;
 }
 
 export class ImageOverlayError extends Error {}
@@ -48,6 +54,7 @@ export function parseImageOverlay(content: string): ImageOverlay {
   if ("packages" in obj) overlay.packages = asStringArray(obj.packages, "packages");
   if ("commands" in obj) overlay.commands = asStringArray(obj.commands, "commands");
   if ("env" in obj) overlay.env = asStringRecord(obj.env, "env");
+  if ("devShell" in obj) overlay.devShell = asNonEmptyString(obj.devShell, "devShell");
   return overlay;
 }
 
@@ -61,17 +68,20 @@ export function mergeOverlays(overlays: readonly ImageOverlay[]): ImageOverlay {
   const commands: string[] = [];
   let env: Record<string, string> = {};
   let baseImage: string | undefined;
+  let devShell: string | undefined;
   for (const o of overlays) {
     if (o.baseImage) baseImage = o.baseImage;
     if (o.packages) packages.push(...o.packages);
     if (o.commands) commands.push(...o.commands);
     if (o.env) env = { ...env, ...o.env };
+    if (o.devShell) devShell = o.devShell;
   }
   const merged: ImageOverlay = {};
   if (baseImage !== undefined) merged.baseImage = baseImage;
   if (packages.length > 0) merged.packages = [...new Set(packages)];
   if (commands.length > 0) merged.commands = commands;
   if (Object.keys(env).length > 0) merged.env = env;
+  if (devShell !== undefined) merged.devShell = devShell;
   return merged;
 }
 

@@ -26,6 +26,12 @@ test("precedence: flags override env which overrides defaults", () => {
   assert.equal(c.cpus, 2); // env wins over default
 });
 
+test("flakeRef: flag takes precedence over the AGENT_SANDBOX_FLAKE env", () => {
+  assert.equal(resolve([]).flakeRef, undefined);
+  assert.equal(resolve([], { AGENT_SANDBOX_FLAKE: ".#dev" }).flakeRef, ".#dev");
+  assert.equal(resolve(["--flake", "."], { AGENT_SANDBOX_FLAKE: ".#dev" }).flakeRef, ".");
+});
+
 // The sandbox Claude home is isolated from the user's real ~/.claude: it lives
 // under the state dir (so it is shared across projects and survives runs),
 // never in the user's home.
