@@ -14,7 +14,7 @@ $ agent-sandbox
 
 ## Why
 
-A coding agent runs shell commands, installs packages, and edits files. Doing
+A coding agent may run arbitrary shell commands. Doing
 that directly on your host trusts the agent (and everything it fetches) with
 your whole machine. `agent-sandbox` puts the agent in a Linux microVM whose
 filesystem and network access are mediated by gondolin:
@@ -71,7 +71,8 @@ agent-sandbox [options] [-- <claude args>]
   --allow-file <path>    project allow-file to read + watch (outside the workspace)
   --user-allow-file <p>  user-level allow-file shared across projects
   --workspace <path>     directory to mount instead of the cwd
-  --state-dir <path>     override the state dir (images, egress logs, Claude home)
+  --state-dir <path>     state dir for images, egress logs + Claude home
+                         (default: ~/.local/state/agent-sandbox)
   --print-config         print the resolved config and exit
   -v, --verbose          verbose logging to stderr
   -h, --help             show this help
@@ -89,7 +90,7 @@ $ agent-sandbox -- --permission-mode default   # restore prompts
 
 ## Network allowlist
 
-There are no network "modes". Egress is governed by two **live-watched**
+Egress is governed by two **live-watched**
 allow-files; edits apply to the running sandbox immediately (a new connection to
 a newly-allowed host succeeds on retry). One host pattern per line; `#`
 comments; `*.example.com` matches subdomains. The effective allowlist is the
@@ -157,8 +158,7 @@ user-level instructions without being able to modify the host file. Project
    guest's `~/.claude`.
 3. `claude` runs as root in the guest with `IS_SANDBOX=1`. The sandbox
    `.claude.json` is written into the guest after boot and read back before
-   shutdown. TLS to the Anthropic API verifies because gondolin's init exports
-   `SSL_CERT_FILE` (the system CAs plus its MITM CA).
+   shutdown.
 
 ## Customizing the guest image
 
