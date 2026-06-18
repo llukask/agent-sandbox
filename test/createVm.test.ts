@@ -43,8 +43,8 @@ function deps(capturedHooks: CreateHttpHooksOptions[]): CreateVmDeps {
 const cfg = resolveConfig({
   args: parseArgs(["--memory", "4G", "--cpus", "6"]),
   env: {},
-  homedir: "/home/lukas",
-  workspaceHostPath: "/home/lukas/dev/proj",
+  homedir: "/home/user",
+  workspaceHostPath: "/home/user/dev/proj",
 });
 const plan = buildClaudeMountPlan({
   guestHome: "/root",
@@ -56,7 +56,7 @@ const allowlist = createAllowlist(cfg.allowedHosts);
 test("mounts the workspace and the sandbox .claude dir at the host paths", () => {
   const opts = buildVmOptions(cfg, plan, allowlist, deps([]));
   const mounts = opts.vfs!.mounts!;
-  assert.equal((mounts[WORKSPACE_GUEST_PATH] as any).__hostPath, "/home/lukas/dev/proj");
+  assert.equal((mounts[WORKSPACE_GUEST_PATH] as any).__hostPath, "/home/user/dev/proj");
   assert.equal((mounts["/root/.claude"] as any).__hostPath, cfg.sandboxClaudeDir);
 });
 
@@ -65,7 +65,7 @@ test("masks the allow-config dir read-only under the workspace", () => {
   const opts = buildVmOptions(cfg, plan, allowlist, deps([]));
   const m = opts.vfs!.mounts![ALLOW_CONFIG_GUEST_PATH] as any;
   assert.ok(m, "expected a mount at the allow-config path");
-  assert.equal(m.__hostPath, "/home/lukas/dev/proj/.agent-sandbox");
+  assert.equal(m.__hostPath, "/home/user/dev/proj/.agent-sandbox");
   assert.equal(m.__ro, true);
 });
 

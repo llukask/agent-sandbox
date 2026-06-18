@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { resolveConfig, ConfigError } from "../src/config.ts";
 import { parseArgs } from "../src/args.ts";
 
-function resolve(argv: string[], env: NodeJS.ProcessEnv = {}, workspace = "/home/lukas/dev/proj") {
+function resolve(argv: string[], env: NodeJS.ProcessEnv = {}, workspace = "/home/user/dev/proj") {
   return resolveConfig({
     args: parseArgs(argv),
     env,
-    homedir: "/home/lukas",
+    homedir: "/home/user",
     workspaceHostPath: workspace,
   });
 }
@@ -31,10 +31,10 @@ test("precedence: flags override env which overrides defaults", () => {
 // never in the user's home.
 test("the sandbox claude home lives under the state dir, not in ~/.claude", () => {
   const c = resolve([]);
-  assert.equal(c.sandboxClaudeDir, "/home/lukas/.local/state/agent-sandbox/claude-home/.claude");
-  assert.equal(c.sandboxClaudeJson, "/home/lukas/.local/state/agent-sandbox/claude-home/.claude.json");
+  assert.equal(c.sandboxClaudeDir, "/home/user/.local/state/agent-sandbox/claude-home/.claude");
+  assert.equal(c.sandboxClaudeJson, "/home/user/.local/state/agent-sandbox/claude-home/.claude.json");
   // the shared user memory comes from the real home, not the sandbox home
-  assert.equal(c.userClaudeMd, "/home/lukas/.claude/CLAUDE.md");
+  assert.equal(c.userClaudeMd, "/home/user/.claude/CLAUDE.md");
 });
 
 test("--state-dir relocates the sandbox claude home", () => {
@@ -43,7 +43,7 @@ test("--state-dir relocates the sandbox claude home", () => {
 });
 
 test("the egress logs live in a dir under the state dir", () => {
-  assert.equal(resolve([]).egressLogDir, "/home/lukas/.local/state/agent-sandbox/egress");
+  assert.equal(resolve([]).egressLogDir, "/home/user/.local/state/agent-sandbox/egress");
   assert.equal(resolve(["--state-dir", "/s"]).egressLogDir, "/s/egress");
 });
 
@@ -58,7 +58,7 @@ test("the allowlist base is the de-duplicated --allow-host entries", () => {
 
 test("rejects mounting / or the home directory as workspace", () => {
   assert.throws(() => resolve([], {}, "/"), ConfigError);
-  assert.throws(() => resolve([], {}, "/home/lukas"), ConfigError);
+  assert.throws(() => resolve([], {}, "/home/user"), ConfigError);
 });
 
 test("rejects malformed memory and cpus", () => {
@@ -69,16 +69,16 @@ test("rejects malformed memory and cpus", () => {
 
 test("default allow-file lives in the workspace and is masked read-only", () => {
   const c = resolve([]);
-  assert.equal(c.allowFile, "/home/lukas/dev/proj/.agent-sandbox/allowed-hosts");
-  assert.equal(c.allowConfigMountHostDir, "/home/lukas/dev/proj/.agent-sandbox");
+  assert.equal(c.allowFile, "/home/user/dev/proj/.agent-sandbox/allowed-hosts");
+  assert.equal(c.allowConfigMountHostDir, "/home/user/dev/proj/.agent-sandbox");
 });
 
 test("--allow-file outside the workspace is used and needs no RO mount", () => {
   const c = resolveConfig({
     args: parseArgs([]),
     env: {},
-    homedir: "/home/lukas",
-    workspaceHostPath: "/home/lukas/dev/proj",
+    homedir: "/home/user",
+    workspaceHostPath: "/home/user/dev/proj",
     allowFileOverride: "/etc/agent-sandbox/hosts",
   });
   assert.equal(c.allowFile, "/etc/agent-sandbox/hosts");
@@ -93,9 +93,9 @@ test("refuses --allow-file inside the workspace", () => {
       resolveConfig({
         args: parseArgs([]),
         env: {},
-        homedir: "/home/lukas",
-        workspaceHostPath: "/home/lukas/dev/proj",
-        allowFileOverride: "/home/lukas/dev/proj/sub/hosts",
+        homedir: "/home/user",
+        workspaceHostPath: "/home/user/dev/proj",
+        allowFileOverride: "/home/user/dev/proj/sub/hosts",
       }),
     ConfigError,
   );
@@ -103,7 +103,7 @@ test("refuses --allow-file inside the workspace", () => {
 
 test("user-level allow-file defaults to the config dir (outside any workspace)", () => {
   const c = resolve([]);
-  assert.equal(c.userAllowFile, "/home/lukas/.config/agent-sandbox/allowed-hosts");
+  assert.equal(c.userAllowFile, "/home/user/.config/agent-sandbox/allowed-hosts");
 });
 
 test("XDG_CONFIG_HOME relocates the user-level allow-file", () => {
@@ -115,8 +115,8 @@ test("--user-allow-file override is honoured but refused inside the workspace", 
   const c = resolveConfig({
     args: parseArgs([]),
     env: {},
-    homedir: "/home/lukas",
-    workspaceHostPath: "/home/lukas/dev/proj",
+    homedir: "/home/user",
+    workspaceHostPath: "/home/user/dev/proj",
     userAllowFileOverride: "/etc/agent-sandbox/global-hosts",
   });
   assert.equal(c.userAllowFile, "/etc/agent-sandbox/global-hosts");
@@ -126,9 +126,9 @@ test("--user-allow-file override is honoured but refused inside the workspace", 
       resolveConfig({
         args: parseArgs([]),
         env: {},
-        homedir: "/home/lukas",
-        workspaceHostPath: "/home/lukas/dev/proj",
-        userAllowFileOverride: "/home/lukas/dev/proj/x",
+        homedir: "/home/user",
+        workspaceHostPath: "/home/user/dev/proj",
+        userAllowFileOverride: "/home/user/dev/proj/x",
       }),
     ConfigError,
   );

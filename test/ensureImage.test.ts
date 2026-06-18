@@ -19,8 +19,8 @@ function makeCfg(stateDir: string, argv: string[] = []) {
   return resolveConfig({
     args: parseArgs(["--state-dir", stateDir, ...argv]),
     env: {},
-    homedir: "/home/lukas",
-    workspaceHostPath: "/home/lukas/dev/proj",
+    homedir: "/home/user",
+    workspaceHostPath: "/home/user/dev/proj",
   });
 }
 
