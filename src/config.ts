@@ -39,6 +39,12 @@ export interface ResolvedConfig {
   sandboxClaudeDir: string;
   /** host file synced to/from the guest's ~/.claude.json (in the sandbox home) */
   sandboxClaudeJson: string;
+  /**
+   * Host path of the user's real global ~/.claude/CLAUDE.md. Seeded read-only
+   * into the guest so user-level memory is shared; the only file we read from
+   * the user's real ~/.claude (never written). Skipped when it doesn't exist.
+   */
+  userClaudeMd: string;
   /** host path of the per-project live allow-file the host reads + watches */
   allowFile: string;
   /**
@@ -148,6 +154,7 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     claudeArgs: args.claudeArgs,
     sandboxClaudeDir: join(sandboxHome, ".claude"),
     sandboxClaudeJson: join(sandboxHome, ".claude.json"),
+    userClaudeMd: join(homedir, ".claude", "CLAUDE.md"),
     allowFile,
     userAllowFile,
     allowConfigMountHostDir,

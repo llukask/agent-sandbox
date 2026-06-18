@@ -175,7 +175,6 @@ async function main(argv: string[]): Promise<number> {
     defaultAllowFileBody(),
   );
   ensureAllowFile(cfg.allowFile, "project-level (this workspace)");
-  logger.info(`network allowlist: edit ${cfg.userAllowFile} (user) or ${cfg.allowFile} (project) to grant hosts (applies live)`);
   const allowlist = createAllowlist(cfg.allowedHosts);
   const stopWatchers = [
     watchAllowFile(cfg.userAllowFile, (p) => allowlist.setSource("user", p), logger),

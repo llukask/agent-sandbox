@@ -119,17 +119,33 @@ function defaultDockerBuild(dockerfile: string, tag: string, verbose: boolean, n
 
 /**
  * Identity of the image for a given overlay: the Dockerfile, its fingerprint,
- * and the derived local image tag. Pure given the gondolin version. Shared by
- * ensureImage and the e2e tests so they agree on the cache location.
+ * and the derived local image tag. Deterministic for a given gondolin version
+ * and the installed package contents (it bakes our README into the image, so
+ * the README is folded into the fingerprint). Shared by ensureImage and the
+ * e2e tests so they agree on the cache location.
  */
 export function imageIdentity(
   overlay: ImageOverlay,
   gondolinVersion: string,
 ): { dockerfile: string; arch: Architecture; fingerprint: string; imageTag: string } {
   const arch = getDefaultArch();
-  const dockerfile = buildDockerfile(overlay);
+  const dockerfile = buildDockerfile(overlay, readPackagedReadme() ?? undefined);
   const fp = fingerprint({ dockerfile, arch }, gondolinVersion);
   return { dockerfile, arch, fingerprint: fp, imageTag: `agent-sandbox-guest:${fp}` };
+}
+
+/**
+ * The package's own README, baked into the guest for the agent to read. Resolved
+ * relative to this module so it works from both `src/` and the shipped `dist/`
+ * (README sits at the package root, two levels up from image/). Best-effort: a
+ * missing README just means it isn't baked.
+ */
+function readPackagedReadme(): string | null {
+  try {
+    return readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  } catch {
+    return null;
+  }
 }
 
 export async function ensureImage(

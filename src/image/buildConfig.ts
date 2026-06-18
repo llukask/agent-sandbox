@@ -38,10 +38,17 @@ export const GUEST_CLAUDE_INSTALL_HOME = "/opt/claude-home";
 export const GUEST_CLAUDE_BIN = `${GUEST_CLAUDE_INSTALL_HOME}/.local/bin/claude`;
 
 /**
+ * Where agent-sandbox's own README is baked into the guest. The injected
+ * sandbox memory (see vm/runClaude.ts) points the agent here so it can read how
+ * the sandbox works (granting hosts, image.json, …) when asking the user to act.
+ */
+export const GUEST_README_PATH = "/etc/agent-sandbox/README.md";
+
+/**
  * Generate the Dockerfile for the guest image. Deterministic for a given
  * overlay, so it can be fingerprinted to key the build cache.
  */
-export function buildDockerfile(overlay: ImageOverlay = {}): string {
+export function buildDockerfile(overlay: ImageOverlay = {}, readme?: string): string {
   const packages = dedupe([...BASE_APT_PACKAGES, ...(overlay.packages ?? [])]);
   const lines = [
     `FROM ${overlay.baseImage ?? BASE_IMAGE}`,
@@ -68,6 +75,11 @@ export function buildDockerfile(overlay: ImageOverlay = {}): string {
     // Workspace files are FUSE-served and may appear owned by another uid;
     // git refuses to operate on "dubious ownership" dirs without this.
     `RUN printf '[safe]\\n\\tdirectory = *\\n' > /etc/gitconfig`,
+    // Bake our README so the agent can read how the sandbox works. No docker
+    // build context is sent (the Dockerfile is piped via stdin), so embed it as
+    // base64 rather than COPY. Folds into the fingerprint, so README edits
+    // rebuild. base64 is in coreutils (present in the Debian base).
+    ...(readme ? [readmeRun(readme)] : []),
     ...(overlay.commands ?? []).map((c) => `RUN ${c}`),
   ];
   return lines.join("\n") + "\n";
@@ -101,6 +113,17 @@ export function buildGuestConfig(opts: GuestConfigOptions): BuildConfig {
 
 function dockerQuote(value: string): string {
   return `"${value.replace(/(["\\])/g, "\\$1")}"`;
+}
+
+/**
+ * A `RUN` that writes `readme` to GUEST_README_PATH via base64 (decoded in the
+ * guest), avoiding any escaping of the file's contents. base64 alphabet is
+ * shell-safe inside single quotes, and `printf %s` adds no trailing newline.
+ */
+function readmeRun(readme: string): string {
+  const b64 = Buffer.from(readme, "utf8").toString("base64");
+  const dir = GUEST_README_PATH.slice(0, GUEST_README_PATH.lastIndexOf("/"));
+  return `RUN mkdir -p ${dir} && printf %s '${b64}' | base64 -d > ${GUEST_README_PATH}`;
 }
 
 function dedupe(items: readonly string[]): string[] {

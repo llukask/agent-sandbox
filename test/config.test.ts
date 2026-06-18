@@ -33,6 +33,8 @@ test("the sandbox claude home lives under the state dir, not in ~/.claude", () =
   const c = resolve([]);
   assert.equal(c.sandboxClaudeDir, "/home/lukas/.local/state/agent-sandbox/claude-home/.claude");
   assert.equal(c.sandboxClaudeJson, "/home/lukas/.local/state/agent-sandbox/claude-home/.claude.json");
+  // the shared user memory comes from the real home, not the sandbox home
+  assert.equal(c.userClaudeMd, "/home/lukas/.claude/CLAUDE.md");
 });
 
 test("--state-dir relocates the sandbox claude home", () => {

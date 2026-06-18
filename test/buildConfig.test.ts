@@ -25,6 +25,19 @@ test("overlay packages join the apt install; commands become trailing RUNs", () 
   assert.ok(df.indexOf("RUN pip install ruff") > df.indexOf("install.sh"));
 });
 
+test("bakes the README into the image when provided", () => {
+  const readme = "# agent-sandbox\nhello & 'world'\n";
+  const df = buildDockerfile({}, readme);
+  const b64 = Buffer.from(readme, "utf8").toString("base64");
+  // embedded as base64 (no build context is sent), decoded into the guest path
+  assert.ok(df.includes(b64));
+  assert.match(df, /base64 -d > \/etc\/agent-sandbox\/README\.md/);
+});
+
+test("omits the README baking step when none is provided", () => {
+  assert.ok(!buildDockerfile().includes("README.md"));
+});
+
 test("overlay baseImage overrides the FROM line", () => {
   const df = buildDockerfile({ baseImage: "ubuntu:24.04" });
   assert.match(df, /^FROM ubuntu:24.04$/m);

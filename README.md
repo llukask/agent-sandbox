@@ -26,7 +26,8 @@ filesystem and network access are mediated by gondolin:
 - **Isolated Claude home.** The sandbox has its own `~/.claude` (a host-side
   directory under the state dir, shared across projects) — *not* your real
   one. Log in once inside a sandbox and that session is reused by every later
-  run, while your host `~/.claude` is never read or written.
+  run; your host `~/.claude` is never written, and the only thing read from it
+  is your global `CLAUDE.md`, shared read-only into the sandbox.
 - **Network allowlist.** Guest egress is limited to an allowlist (Anthropic
   endpoints by default, plus common dev hosts).
 - **No permission headaches.** gondolin serves mounts from the host process,
@@ -89,11 +90,13 @@ agent-sandbox [options] [-- <claude args>]
 ```
 
 Anything after `--` is forwarded verbatim to `claude`. The VM is the isolation
-boundary (claude runs as root inside it with `IS_SANDBOX=1`), so you can safely
-let it skip permission prompts:
+boundary (claude runs as root inside it with `IS_SANDBOX=1`), so permission
+prompts add no safety — agent-sandbox passes **`--dangerously-skip-permissions`
+by default**. To take back control of the permission posture, pass a
+`--permission-mode` (or the flag itself) and the default is suppressed:
 
 ```console
-$ agent-sandbox -- --dangerously-skip-permissions
+$ agent-sandbox -- --permission-mode default   # restore prompts
 ```
 
 ### What's allowed by default
@@ -178,12 +181,20 @@ It starts empty, so the first run drops you at a `claude` login; the
 credentials persist into that directory and are reused by every later run. Two
 consequences worth knowing:
 
-- Your host `~/.claude` and `~/.claude.json` are never read or written, so a
-  sandbox can't corrupt your real config, history, or settings — and host-only
+- Your host `~/.claude` and `~/.claude.json` are never written, and the only
+  file read from them is your global `~/.claude/CLAUDE.md` (see below) — so a
+  sandbox can't corrupt your real config, history, or settings, and host-only
   `settings.json` references (loopback MCP servers, a statusline script) never
   leak into the VM to error there.
 - Conversely, the sandbox does not inherit your host history, projects, or
   plugins. To reset the sandbox identity entirely, delete `claude-home/`.
+
+**Shared memory.** Project memory already travels in: `CLAUDE.md` files in your
+repo are visible because the workspace is mounted at `/workspace`. Your
+*global* `~/.claude/CLAUDE.md` is also shared — it's copied read-only into the
+guest's `~/.claude` on each run (re-copied so host edits track), so the sandbox
+agent gets your user-level instructions without being able to modify the host
+file. If you have no global `CLAUDE.md`, nothing is shared and nothing breaks.
 
 ## How it works
 

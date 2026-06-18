@@ -69,6 +69,8 @@ export function buildClaudeMountPlan(input: ClaudeHomeInput): ClaudeMountPlan {
 
   // Bind the sandbox ~/.claude live: the in-sandbox login and its credential
   // refreshes persist straight to the host-side sandbox home as the host user.
+  // (The guest's ~/.claude/CLAUDE.md — the injected sandbox memory plus the
+  // user's global CLAUDE.md — is generated and written in vm/runClaude.ts.)
   return {
     dirMounts: [{ guestPath: guestClaudeDir, hostPath: sandboxClaudeDir, readonly: false }],
     seedFiles: [claudeJsonFile],

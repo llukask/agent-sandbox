@@ -10,21 +10,74 @@ import type { VM } from "@earendil-works/gondolin";
 import type { ResolvedConfig } from "../config.ts";
 import type { ClaudeMountPlan } from "../claudeHome.ts";
 import type { Logger } from "../log.ts";
-import { GUEST_CLAUDE_BIN } from "../image/buildConfig.ts";
+import { GUEST_CLAUDE_BIN, GUEST_README_PATH } from "../image/buildConfig.ts";
 
 /** Path where gondolin injects its MITM CA inside the guest. */
 export const GUEST_MITM_CA = "/etc/gondolin/mitm/ca.crt";
+
+/**
+ * Always-on context injected as the guest's user-level memory
+ * (`~/.claude/CLAUDE.md`), so every interactive session starts aware of the
+ * sandbox. Points at the baked README (GUEST_README_PATH) for the full detail
+ * the agent needs when asking the user to grant hosts or change the image.
+ */
+export const SANDBOX_MEMORY = `# Sandbox environment (agent-sandbox)
+
+You are running inside **agent-sandbox**, an isolated Linux microVM. The VM is
+the security boundary, so you run as root with permission prompts skipped — this
+is intentional and safe here.
+
+Key constraints:
+
+- **Filesystem:** only \`/workspace\` (the user's project) is shared with the host
+  and persists. \`/root\`, \`/tmp\`, and \`/var\` are tmpfs and the rest of the
+  filesystem is read-only — files you create outside \`/workspace\` are lost on
+  restart, and you generally cannot install system packages at runtime.
+- **Adding tools/packages:** they must be baked into the guest image via
+  \`.agent-sandbox/image.json\` (the image then rebuilds). A runtime \`apt install\`
+  won't persist and usually can't run — ask the user to add what you need.
+- **Network:** egress is restricted to an allowlist. A failed request
+  (connection refused, timeout, DNS failure) is most likely a *blocked host*,
+  not a real outage. You cannot edit the allowlist yourself — ask the user to add
+  the specific host to \`.agent-sandbox/allowed-hosts\`; it applies live, then retry.
+- **Home:** \`~/.claude\` here is a sandbox-specific home, not the user's real one.
+
+When you need the user to grant network access or change the image, read
+\`${GUEST_README_PATH}\` (this tool's README, baked into the image) so you can give
+them precise, correct instructions.
+`;
+
+/** Skip permission prompts by default: the VM is the safety boundary. */
+const SKIP_PERMISSIONS_FLAG = "--dangerously-skip-permissions";
 
 /**
  * Build the argv for vm.shell. Claude runs as root (gondolin's FUSE mount is
  * root-only, so a non-root user can't read the mounted credentials). We wrap
  * it in a login shell so /usr/local/bin (where the native claude binary is
  * symlinked) is on PATH, then `exec` so claude inherits the pty directly.
+ *
+ * `--dangerously-skip-permissions` is injected by default — the sandbox VM is
+ * the real boundary (and `IS_SANDBOX=1` is set), so prompts add no safety here.
+ * It is suppressed when the user is already steering permissions themselves
+ * (they passed the flag, or any `--permission-mode`), which doubles as opt-out.
  */
 export function buildClaudeCommand(claudeArgs: readonly string[]): string[] {
-  const quotedArgs = claudeArgs.map(shellQuote).join(" ");
+  const args = userControlsPermissions(claudeArgs)
+    ? [...claudeArgs]
+    : [SKIP_PERMISSIONS_FLAG, ...claudeArgs];
+  const quotedArgs = args.map(shellQuote).join(" ");
   const inner = quotedArgs.length > 0 ? `exec claude ${quotedArgs}` : "exec claude";
   return ["/bin/bash", "-lc", inner];
+}
+
+/** True when the user's passthrough args already decide the permission posture. */
+function userControlsPermissions(args: readonly string[]): boolean {
+  return args.some(
+    (a) =>
+      a === SKIP_PERMISSIONS_FLAG ||
+      a === "--permission-mode" ||
+      a.startsWith("--permission-mode="),
+  );
 }
 
 /**
@@ -63,6 +116,7 @@ export async function runClaude(
   deps: RunClaudeDeps,
 ): Promise<number> {
   await seedConfig(vm, cfg, plan, deps.logger);
+  await seedSandboxMemory(vm, cfg, deps.logger);
   await linkClaudeBinary(vm, cfg.guestHome, deps.logger);
 
   const env = buildGuestEnv(deps.hostEnv, cfg.guestHome);
@@ -94,6 +148,37 @@ async function seedConfig(vm: VM, _cfg: ResolvedConfig, plan: ClaudeMountPlan, l
     await vm.fs.writeFile(spec.guestPath, content);
     await vm.exec(["chmod", spec.mode.toString(8), spec.guestPath]);
     log.debug(`seeded ${spec.guestPath} (${content.length} bytes)`);
+  }
+}
+
+/**
+ * Compose the guest's user memory: the always-on sandbox notice, followed by
+ * the user's real global CLAUDE.md when they have one. Pure (no I/O) so the
+ * composition is unit-testable.
+ */
+export function buildSandboxMemory(userMemory: string | null): string {
+  const trimmed = userMemory?.trim();
+  return trimmed ? `${SANDBOX_MEMORY}\n${trimmed}\n` : SANDBOX_MEMORY;
+}
+
+/**
+ * Write the guest's `~/.claude/CLAUDE.md` (auto-loaded as user memory) so every
+ * session is sandbox-aware. We also fold in the user's real global CLAUDE.md
+ * read-only — read from the host, never written back, so the sandbox can't
+ * mutate it. Lands in the live-mounted ~/.claude, written as the host user;
+ * regenerated each run so host edits track. Best-effort: failure must not block
+ * launch (the notice is helpful, not load-bearing).
+ */
+async function seedSandboxMemory(vm: VM, cfg: ResolvedConfig, log: Logger): Promise<void> {
+  const userMemory = cfg.userClaudeMd ? tryReadHost(cfg.userClaudeMd, log) : null;
+  const content = buildSandboxMemory(userMemory ? userMemory.toString("utf8") : null);
+  const guestPath = `${cfg.guestHome}/.claude/CLAUDE.md`;
+  try {
+    await ensureGuestDir(vm, parentDir(guestPath));
+    await vm.fs.writeFile(guestPath, Buffer.from(content, "utf8"));
+    log.debug(`seeded sandbox memory ${guestPath} (${content.length} bytes)`);
+  } catch (err) {
+    log.debug(`could not seed sandbox memory (${guestPath}): ${(err as Error).message}`);
   }
 }
 
