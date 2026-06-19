@@ -65,6 +65,9 @@ test("a flake adds a nix builder stage that bakes the devShell in", () => {
   // The flake files are base64-injected (no build context is sent).
   assert.ok(df.includes(Buffer.from(flake.flakeNix, "utf8").toString("base64")));
   assert.ok(df.includes(Buffer.from(flake.flakeLock, "utf8").toString("base64")));
+  // The store dirs are made writable so gondolin can clean up its work dir
+  // (Nix ships them 0555, which breaks the non-root recursive rmSync).
+  assert.match(df, /chmod -R u\+w \/nix/);
   // The realized closure + captured env are copied into the final image.
   assert.match(df, /^COPY --from=devshell \/nix \/nix$/m);
   assert.match(df, /COPY --from=devshell \/devshell-env\.sh \/etc\/profile\.d\/20-devshell\.sh/);

@@ -131,6 +131,13 @@ function flakeBuilderStage(flake: ResolvedFlake): string[] {
     base64WriteRun(flake.flakeLock, "/flake/flake.lock"),
     `RUN ${nix} print-dev-env '${ref}' > /devshell-env.sh \\`,
     ` && printf 'export PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"\\n' >> /devshell-env.sh`,
+    // Nix ships store directories as mode 0555 (no write bit). gondolin extracts
+    // the rootfs as the non-root build user and then cleans up its work dir with
+    // rmSync; a read-only directory makes that fail with EACCES (which rmSync's
+    // `force` doesn't swallow), aborting the build. Add the owner write bit so
+    // the copied store is removable. Harmless at runtime — the guest rootfs is
+    // read-only and nothing runs Nix there.
+    `RUN chmod -R u+w /nix`,
   ];
 }
 
