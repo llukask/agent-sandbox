@@ -4,8 +4,16 @@
   "description": "Run an interactive Claude Code session inside a local microVM with your project mounted in.",
   "license": "MIT",
   "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
   "bin": {
     "agent-sandbox": "dist/cli.js"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi-sandbox.ts"
+    ]
   },
   "engines": {
     "node": ">=24"

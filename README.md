@@ -61,6 +61,8 @@ $ npm run build             # produces dist/
 
 ## Usage
 
+### Claude Code mode
+
 ```
 agent-sandbox [options] [-- <claude args>]
 
@@ -87,6 +89,32 @@ control:
 ```console
 $ agent-sandbox -- --permission-mode default   # restore prompts
 ```
+
+### Pi extension mode
+
+`agent-sandbox` can also be loaded as a [Pi](https://pi.dev/) package. In this
+mode Pi stays on the host, while Pi's shell and filesystem tools are overridden
+to operate inside the same Gondolin VM with the workspace mounted at
+`/workspace`:
+
+```console
+$ pi -e /path/to/agent-sandbox
+# or install it
+$ pi install /path/to/agent-sandbox
+```
+
+The extension overrides `bash`, `read`, `write`, `edit`, `ls`, `find`, `grep`,
+and `!` / `!!` user shell commands. It also adds:
+
+- `/sandbox-status` — show VM and allow-file paths.
+- `/sandbox-egress` — show recently denied network hosts.
+- `sandbox_allow_host` — a tool the agent can call to request user approval for
+  a blocked host. On approval, the extension writes the relevant host-controlled
+  allow-file and refreshes the live allowlist; the VM itself still sees the
+  project allow-file read-only.
+
+Pi and other installed extensions still run on the host, so only tool effects
+are sandboxed in this mode.
 
 ## Network allowlist
 

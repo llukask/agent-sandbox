@@ -60,7 +60,7 @@
 
             # Update with `nix run nixpkgs#prefetch-npm-deps -- package-lock.json`
             # whenever package-lock.json changes.
-            npmDepsHash = "sha256-9OccimMhmWKQfAOaaMwuYLR9XeX79e7N9D9UUNzY5C4=";
+            npmDepsHash = "sha256-AGq+ADpo+fGdiSmqFrPmJ6qdI9TYQV8d5gmRlRrK/sg=";
 
             # engines require Node >= 24; the build is `npm run build` (tsc).
             nodejs = pkgs.nodejs_24;
