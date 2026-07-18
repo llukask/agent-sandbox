@@ -3,7 +3,8 @@
  *
  * The guest image is an immutable base. Runtime mutations live in a qcow2
  * checkpoint below a workspace-specific state dir and are resumed on the next
- * session for the same workspace and content-derived Gondolin asset build ID.
+ * session for the same workspace and image key — the content-derived Gondolin
+ * asset build ID plus the overlay-commands hash (see vm/provision.ts).
  */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -79,26 +80,26 @@ export function acquireWorkspaceLock(state: PersistentWorkspaceState): Workspace
 
 export function checkpointPathForImage(
   state: PersistentWorkspaceState,
-  imageBuildId: string,
+  imageKey: string,
 ): string {
-  return join(state.workspaceStateDir, "images", imageBuildId, "checkpoint.qcow2");
+  return join(state.workspaceStateDir, "images", imageKey, "checkpoint.qcow2");
 }
 
 export function hasPersistentCheckpoint(
   state: PersistentWorkspaceState,
-  imageBuildId: string,
+  imageKey: string,
 ): boolean {
-  return existsSync(checkpointPathForImage(state, imageBuildId));
+  return existsSync(checkpointPathForImage(state, imageKey));
 }
 
 export async function checkpointPersistentVm(
   vm: VM,
   state: PersistentWorkspaceState,
-  imageBuildId: string,
+  imageKey: string,
   logger: Logger,
 ): Promise<void> {
-  const checkpointPath = checkpointPathForImage(state, imageBuildId);
-  const checkpointDir = join(state.workspaceStateDir, "images", imageBuildId);
+  const checkpointPath = checkpointPathForImage(state, imageKey);
+  const checkpointDir = join(state.workspaceStateDir, "images", imageKey);
   const tmpPath = join(checkpointDir, `.checkpoint.${process.pid}.${Date.now()}.tmp.qcow2`);
   mkdirSync(checkpointDir, { recursive: true });
   rmSync(tmpPath, { force: true });

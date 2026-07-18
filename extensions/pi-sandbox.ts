@@ -42,11 +42,13 @@ import { createPersistentVm } from "../src/vm/persistentVm.ts";
 import {
   acquireWorkspaceLock,
   checkpointPersistentVm,
+  hasPersistentCheckpoint,
   persistentWorkspaceState,
   WorkspaceLockError,
   type PersistentWorkspaceState,
   type WorkspaceLock,
 } from "../src/vm/persistentState.ts";
+import { checkpointKey, runProvisionCommands, ProvisionError } from "../src/vm/provision.ts";
 import { appendAllowPattern, validateAllowPattern } from "../src/pi/allowGrant.ts";
 import { buildPersistentHomeEnv } from "../src/vm/runClaude.ts";
 
@@ -66,6 +68,8 @@ type Runtime = {
   stopWatchers: Array<() => void>;
   persistentState: PersistentWorkspaceState;
   imageBuildId: string;
+  /** checkpoint lineage key: build ID + overlay-commands hash (see vm/provision.ts) */
+  imageKey: string;
   workspaceLock: WorkspaceLock;
 };
 
@@ -455,17 +459,43 @@ async function startRuntime(ctx: ExtensionContext): Promise<Runtime> {
     workspaceLock = acquireWorkspaceLock(persistentState);
     const vmDeps = defaultCreateVmDeps();
     vmDeps.recordEgress = createEgressRecorder(cfg.egressLogDir, cfg.workspaceHostPath);
+    const commands = overlay.commands ?? [];
+    const imageKey = checkpointKey(imageBuildId, commands);
+    const needsProvision = commands.length > 0 && !hasPersistentCheckpoint(persistentState, imageKey);
     const vm = await createPersistentVm(
       cfg,
       plan,
       allowlist,
       guestDir,
       persistentState,
-      imageBuildId,
+      imageKey,
       vmDeps,
     );
 
-    const runtime = { cfg, vm, allowlist, stopWatchers, persistentState, imageBuildId, workspaceLock };
+    if (needsProvision) {
+      ctx.ui.notify("agent-sandbox: running image.json commands (first boot for this workspace)…", "info");
+      try {
+        await runProvisionCommands(vm, commands, {
+          guestHome: cfg.guestHome,
+          hostEnv: process.env,
+          logger,
+        });
+      } catch (err) {
+        // A half-provisioned disk must not be checkpointed; close so the
+        // session_shutdown handler never sees this runtime.
+        try {
+          await vm.close();
+        } catch {
+          // the provisioning error is the story; close is best-effort
+        }
+        if (err instanceof ProvisionError) {
+          ctx.ui.notify(`agent-sandbox: ${err.message}`, "error");
+        }
+        throw err;
+      }
+    }
+
+    const runtime = { cfg, vm, allowlist, stopWatchers, persistentState, imageBuildId, imageKey, workspaceLock };
     ctx.ui.setStatus("agent-sandbox", ctx.ui.theme.fg("accent", `agent-sandbox: ${GUEST_WORKSPACE}`));
     ctx.ui.notify(`agent-sandbox VM ready. ${cfg.workspaceHostPath} is mounted at ${GUEST_WORKSPACE}.`, "info");
     return runtime;
@@ -545,7 +575,7 @@ export default function (pi: ExtensionAPI) {
       await checkpointPersistentVm(
         activeRuntime.vm,
         activeRuntime.persistentState,
-        activeRuntime.imageBuildId,
+        activeRuntime.imageKey,
         createLogger(activeRuntime.cfg.verbose),
       );
     } catch (err) {

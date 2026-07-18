@@ -28,13 +28,13 @@ export async function createPersistentVm(
   allowlist: Allowlist,
   guestDir: string,
   state: PersistentWorkspaceState,
-  imageBuildId: string,
+  imageKey: string,
   createVmDeps: CreateVmDeps,
   persistentDeps: PersistentVmDeps = defaultPersistentVmDeps(),
 ): Promise<VM> {
   createVmDeps.setGuestDir(guestDir);
   const options = withGuestImage(buildVmOptions(cfg, plan, allowlist, createVmDeps), guestDir);
-  const checkpointPath = checkpointPathForImage(state, imageBuildId);
+  const checkpointPath = checkpointPathForImage(state, imageKey);
   if (persistentDeps.checkpointExists(checkpointPath)) {
     return persistentDeps.resumeCheckpoint(checkpointPath, options);
   }

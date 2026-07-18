@@ -9,8 +9,11 @@
  * empty `postBuild`. gondolin supplies the kernel from Alpine's `linux-virt`.
  *
  * A user/project `ImageOverlay` layers onto the Dockerfile: `baseImage`
- * overrides the `FROM`, `packages` join the apt install, `commands` become
- * extra `RUN`s, and `env` is baked in.
+ * overrides the `FROM`, `packages` join the apt install, and `env` is baked
+ * in. Overlay `commands` deliberately do NOT become `RUN`s — they execute
+ * inside the booted VM instead (see vm/provision.ts): docker-side RUNs can
+ * produce rootfs content gondolin's OCI packaging can't handle, and host-side
+ * docker would give project overlays unrestricted network.
  */
 import type { BuildConfig, Architecture } from "@earendil-works/gondolin";
 import type { ImageOverlay } from "../imageOverlay.ts";
@@ -84,7 +87,6 @@ export function buildDockerfile(overlay: ImageOverlay = {}, readme?: string): st
     // base64 rather than COPY. Folds into the fingerprint, so README edits
     // rebuild. base64 is in coreutils (present in the Debian base).
     ...(readme ? [readmeRun(readme)] : []),
-    ...(overlay.commands ?? []).map((c) => `RUN ${c}`),
   ];
   return lines.join("\n") + "\n";
 }

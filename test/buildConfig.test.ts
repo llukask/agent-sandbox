@@ -17,12 +17,20 @@ test("Dockerfile uses the Debian/glibc base and installs claude + tools", () => 
   assert.match(df, /\/etc\/gitconfig/);
 });
 
-test("overlay packages join the apt install; commands become trailing RUNs", () => {
+test("overlay packages join the apt install", () => {
   const df = buildDockerfile({ packages: ["jq", "python3"], commands: ["pip install ruff"] });
   assert.match(df, /apt-get install .*\bjq\b.*\bpython3\b/);
   assert.match(df, /\bgit\b/); // base packages still present
-  // overlay command runs after the claude install
-  assert.ok(df.indexOf("RUN pip install ruff") > df.indexOf("install.sh"));
+});
+
+// Overlay commands run inside the booted VM (first boot per workspace), NOT in
+// docker build: docker-side RUNs can produce rootfs content gondolin's OCI
+// packaging can't handle (e.g. a Nix store's read-only dirs + absolute
+// symlinks), and host-side docker gives project overlays unrestricted network.
+// A command leaking back into the Dockerfile would silently reintroduce both.
+test("overlay commands do not appear in the Dockerfile", () => {
+  const df = buildDockerfile({ commands: ["pip install ruff"] });
+  assert.ok(!df.includes("pip install ruff"));
 });
 
 test("bakes the README into the image when provided", () => {

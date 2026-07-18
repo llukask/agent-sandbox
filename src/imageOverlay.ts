@@ -1,10 +1,12 @@
 /**
  * User/project overlays that customize the guest image.
  *
- * An overlay adds packages, post-build commands, and baked-in env on top of
- * the base image (claude, git, ripgrep, node). Overlays are merged (user then
- * project) and folded into the generated BuildConfig — which is fingerprinted,
- * so any change rebuilds the image automatically on the next run.
+ * An overlay adds packages, first-boot commands, and baked-in env on top of
+ * the base image (claude, git, ripgrep). `baseImage`/`packages`/`env` shape
+ * the Docker image and are fingerprinted, so changing them rebuilds it.
+ * `commands` run inside the booted VM on the first boot per workspace (see
+ * vm/provision.ts) and are hashed into the checkpoint key instead, so
+ * changing them starts a fresh checkpoint without an image rebuild.
  *
  * Parsing/merging is pure; reading the files happens in the CLI.
  */
@@ -19,7 +21,10 @@ export interface ImageOverlay {
   baseImage?: string;
   /** extra Debian/apt packages installed into the image */
   packages?: string[];
-  /** extra shell commands appended to the image's postBuild step */
+  /**
+   * shell commands run inside the VM on the first boot of a fresh checkpoint
+   * (root, login shell, cwd /workspace, egress via the allowlist)
+   */
   commands?: string[];
   /** environment variables baked into the guest image */
   env?: Record<string, string>;

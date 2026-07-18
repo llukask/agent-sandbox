@@ -18,9 +18,11 @@ import { createPersistentVm } from "./vm/persistentVm.ts";
 import {
   acquireWorkspaceLock,
   checkpointPersistentVm,
+  hasPersistentCheckpoint,
   persistentWorkspaceState,
   WorkspaceLockError,
 } from "./vm/persistentState.ts";
+import { checkpointKey, runProvisionCommands, ProvisionError } from "./vm/provision.ts";
 import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
 import { startSpinner } from "./spinner.ts";
@@ -239,11 +241,18 @@ async function main(argv: string[]): Promise<number> {
   vmDeps.recordEgress = createEgressRecorder(cfg.egressLogDir, cfg.workspaceHostPath);
   logger.debug(`egress logs: ${cfg.egressLogDir}`);
 
+  // Overlay commands run inside the VM on the first boot of a fresh
+  // checkpoint, so they key the checkpoint lineage: editing them starts a new
+  // checkpoint (and re-runs them) without rebuilding the docker image.
+  const commands = overlay.commands ?? [];
+  const imageKey = checkpointKey(imageBuildId, commands);
+  const needsProvision = commands.length > 0 && !hasPersistentCheckpoint(persistentState, imageKey);
+
   // Everything from here until claude paints is silent — booting the VM and
   // then the seeding RPCs that block on the guest becoming ready — so spin
   // across the whole span. runClaude's onLaunch stops it the instant before the
   // pty attaches (claude owns the terminal then); the finally is the backstop.
-  const spinner = startSpinner("booting microVM…");
+  let spinner = startSpinner("booting microVM…");
   let vm: Awaited<ReturnType<typeof createPersistentVm>>;
   try {
     vm = await createPersistentVm(
@@ -252,7 +261,7 @@ async function main(argv: string[]): Promise<number> {
       allowlist,
       guestDir,
       persistentState,
-      imageBuildId,
+      imageKey,
       vmDeps,
     );
   } catch (err) {
@@ -260,6 +269,35 @@ async function main(argv: string[]): Promise<number> {
     for (const stop of stopWatchers) stop();
     workspaceLock.release();
     throw err;
+  }
+
+  if (needsProvision) {
+    spinner.stop(); // the commands stream their own output to stderr
+    process.stderr.write("running image.json commands (first boot for this workspace)…\n");
+    try {
+      await runProvisionCommands(vm, commands, {
+        guestHome: cfg.guestHome,
+        hostEnv: process.env,
+        logger,
+      });
+    } catch (err) {
+      // Do NOT checkpoint: a half-provisioned disk must not become the
+      // lineage others resume; the next run retries from the clean base.
+      for (const stop of stopWatchers) stop();
+      try {
+        await vm.close();
+      } catch {
+        // the provisioning error is the story; close is best-effort
+      } finally {
+        workspaceLock.release();
+      }
+      if (err instanceof ProvisionError) {
+        process.stderr.write(`agent-sandbox: ${err.message}\n`);
+        return 2;
+      }
+      throw err;
+    }
+    spinner = startSpinner("starting claude…");
   }
 
   try {
@@ -272,7 +310,7 @@ async function main(argv: string[]): Promise<number> {
     spinner.stop(); // idempotent backstop if runClaude threw before launch
     for (const stop of stopWatchers) stop();
     try {
-      await checkpointPersistentVm(vm, persistentState, imageBuildId, logger);
+      await checkpointPersistentVm(vm, persistentState, imageKey, logger);
     } finally {
       workspaceLock.release();
     }
