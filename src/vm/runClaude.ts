@@ -29,13 +29,14 @@ is intentional and safe here.
 
 Key constraints:
 
-- **Filesystem:** only \`/workspace\` (the user's project) is shared with the host
-  and persists. \`/root\`, \`/tmp\`, and \`/var\` are tmpfs and the rest of the
-  filesystem is read-only — files you create outside \`/workspace\` are lost on
-  restart, and you generally cannot install system packages at runtime.
-- **Adding tools/packages:** they must be baked into the guest image via
-  \`.agent-sandbox/image.json\` (the image then rebuilds). A runtime \`apt install\`
-  won't persist and usually can't run — ask the user to add what you need.
+- **Filesystem:** \`/workspace\` (the user's project) is shared with the host.
+  The VM root disk is also checkpointed per workspace, so system changes such as
+  \`apt install\`, tools in \`/usr/local\`, and files under \`$HOME\` persist across
+  later sessions for this same workspace. \`/tmp\` and selected caches/log dirs are
+  still tmpfs and should be treated as scratch space.
+- **Adding tools/packages:** install them normally when you need them (for
+  example with \`apt\`, \`npm\`, \`pip\`, \`cargo\`, or \`go\`). If a package manager needs
+  a blocked host, ask the user to approve the narrowest host and retry.
 - **Network:** egress is restricted to an allowlist. A failed request
   (connection refused, timeout, DNS failure) is most likely a *blocked host*,
   not a real outage. You cannot edit the allowlist yourself — ask the user to add
@@ -91,9 +92,18 @@ function userControlsPermissions(args: readonly string[]): boolean {
  *   `--dangerously-skip-permissions` despite running as root. The VM is the
  *   real safety boundary, so this is exactly the intended posture.
  */
-export function buildGuestEnv(hostEnv: NodeJS.ProcessEnv, guestHome: string): Record<string, string> {
+export function buildPersistentHomeEnv(guestHome: string): Record<string, string> {
   return {
     HOME: guestHome,
+    XDG_CACHE_HOME: `${guestHome}/.cache`,
+    XDG_CONFIG_HOME: `${guestHome}/.config`,
+    XDG_DATA_HOME: `${guestHome}/.local/share`,
+  };
+}
+
+export function buildGuestEnv(hostEnv: NodeJS.ProcessEnv, guestHome: string): Record<string, string> {
+  return {
+    ...buildPersistentHomeEnv(guestHome),
     NODE_EXTRA_CA_CERTS: GUEST_MITM_CA,
     IS_SANDBOX: "1",
     TERM: hostEnv.TERM ?? "xterm-256color",
@@ -194,11 +204,11 @@ async function seedSandboxMemory(vm: VM, cfg: ResolvedConfig, log: Logger): Prom
  * Recreate the canonical `$HOME/.local/bin/claude` symlink each boot.
  *
  * The native installer's self-check (and `/doctor`) expect the binary at that
- * path — it's where self-update writes. Our image installs it to a persistent
- * /opt location instead, because gondolin remounts $HOME (/root) as a fresh
- * tmpfs on every boot and the rootfs is read-only. `exec claude` resolves via
- * the /usr/local/bin symlink baked into the image; this link exists purely to
- * keep the self-check happy. Best-effort: a failure here must not block launch.
+ * path — it's where self-update writes. Our image installs it to a stable
+ * /opt/claude-home location instead, while runtime HOME is /opt/agent-home on
+ * the checkpointed root disk. `exec claude` resolves via the /usr/local/bin
+ * symlink baked into the image; this link exists purely to keep the self-check
+ * happy. Best-effort: a failure here must not block launch.
  */
 async function linkClaudeBinary(vm: VM, guestHome: string, log: Logger): Promise<void> {
   const link = `${guestHome}/.local/bin/claude`;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { buildClaudeMountPlan } from "../src/claudeHome.ts";
 
 const input = {
-  guestHome: "/root",
+  guestHome: "/opt/agent-home",
   sandboxClaudeDir: "/state/agent-sandbox/claude-home/.claude",
   sandboxClaudeJson: "/state/agent-sandbox/claude-home/.claude.json",
 } as const;
@@ -15,13 +15,13 @@ test("binds the shared sandbox .claude dir live and seeds/syncs .claude.json", (
   const plan = buildClaudeMountPlan(input);
   assert.deepEqual(plan.dirMounts, [
     {
-      guestPath: "/root/.claude",
+      guestPath: "/opt/agent-home/.claude",
       hostPath: "/state/agent-sandbox/claude-home/.claude",
       readonly: false,
     },
   ]);
   const json = {
-    guestPath: "/root/.claude.json",
+    guestPath: "/opt/agent-home/.claude.json",
     hostPath: "/state/agent-sandbox/claude-home/.claude.json",
     mode: 0o600,
   };

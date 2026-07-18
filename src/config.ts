@@ -22,12 +22,17 @@ export interface ResolvedConfig {
   allowedHosts: string[];
   imageRebuild: boolean;
   /**
-   * Guest home directory. Claude runs as root in the guest (gondolin's FUSE
-   * mount is root-only), so this is /root.
+   * Guest home directory. Claude still runs as root, but HOME points at a
+   * persistent path on the writable workspace checkpoint instead of /root
+   * (gondolin mounts /root as tmpfs during boot).
    */
   guestHome: string;
+  /** durable state (egress logs live here) */
   stateDir: string;
+  /** regenerable cache (built guest images live here) */
   cacheDir: string;
+  /** important user data (the sandbox Claude home lives here) */
+  dataDir: string;
   printConfig: boolean;
   verbose: boolean;
   claudeArgs: string[];
@@ -87,7 +92,7 @@ export const IMAGE_FILE = "image.json";
 export const EGRESS_DIR = "egress";
 
 /** Guest home; claude runs as root since the FUSE mount is root-only. */
-const GUEST_HOME = "/root";
+const GUEST_HOME = "/opt/agent-home";
 
 export class ConfigError extends Error { }
 
@@ -109,14 +114,20 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
 
   const cpus = parseCpus(args.cpus ?? env.AGENT_SANDBOX_CPUS);
 
-  const stateDirOverride = args.stateDir ?? env.AGENT_SANDBOX_STATE_DIR;
+  // Three XDG bases, each independently overridable (flag > env > XDG default),
+  // because the data they hold is different in kind:
+  //   - state: egress logs (persist, but disposable/not portable)
+  //   - cache: built guest images (large, regenerable from a fingerprint)
+  //   - data:  the sandbox Claude home (login + history, worth preserving)
   const xdg = resolvePaths(env, homedir);
-  const stateDir = stateDirOverride ?? xdg.stateDir;
+  const stateDir = args.stateDir ?? env.AGENT_SANDBOX_STATE_DIR ?? xdg.stateDir;
+  const cacheDir = args.cacheDir ?? env.AGENT_SANDBOX_CACHE_DIR ?? xdg.cacheDir;
+  const dataDir = args.dataDir ?? env.AGENT_SANDBOX_DATA_DIR ?? xdg.dataDir;
 
   // The sandbox's own Claude home, isolated from the user's real ~/.claude and
-  // shared across every project. Lives under the state dir so it survives runs
-  // (a one-time in-sandbox login is reused) and follows --state-dir overrides.
-  const sandboxHome = join(stateDir, "claude-home");
+  // shared across every project. Lives under the data dir so it survives runs
+  // (a one-time in-sandbox login is reused) and isn't purged with the cache.
+  const sandboxHome = join(dataDir, "claude-home");
 
   const extraHosts = args.allowHost;
   // The base allowlist is just the --allow-host entries; the Anthropic/dev
@@ -148,7 +159,8 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     imageRebuild: args.imageRebuild,
     guestHome: GUEST_HOME,
     stateDir,
-    cacheDir: xdg.cacheDir,
+    cacheDir,
+    dataDir,
     printConfig: args.printConfig,
     verbose: args.verbose,
     claudeArgs: args.claudeArgs,

@@ -41,7 +41,7 @@ before(async () => {
   const { fingerprint: fp } = imageIdentity({}, getAssetVersion());
   process.env.GONDOLIN_GUEST_DIR = join(
     os.homedir(),
-    ".local/state/agent-sandbox/images",
+    ".cache/agent-sandbox/images",
     fp,
     "assets",
   );

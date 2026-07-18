@@ -15,9 +15,10 @@ import { resolveConfig } from "../src/config.ts";
 import { parseArgs } from "../src/args.ts";
 import { createLogger } from "../src/log.ts";
 
-function makeCfg(stateDir: string, argv: string[] = []) {
+// Images live under the cache dir, so point that at the temp dir the test owns.
+function makeCfg(cacheDir: string, argv: string[] = []) {
   return resolveConfig({
-    args: parseArgs(["--state-dir", stateDir, ...argv]),
+    args: parseArgs(["--cache-dir", cacheDir, ...argv]),
     env: {},
     homedir: "/home/user",
     workspaceHostPath: "/home/user/dev/proj",
@@ -45,7 +46,10 @@ function countingDeps(): Recorder {
       // Simulate the builder writing assets into outputDir.
       const { writeFileSync } = await import("node:fs");
       writeFileSync(join(options.outputDir, "rootfs.ext4"), "x");
-      return { outputDir: options.outputDir, manifestPath: "", manifest: {} as never } as BuildResult;
+      const manifest = { version: 1, buildId: `test-build-${builds.length}` };
+      const manifestPath = join(options.outputDir, "manifest.json");
+      writeFileSync(manifestPath, JSON.stringify(manifest));
+      return { outputDir: options.outputDir, manifestPath, manifest: manifest as never } as BuildResult;
     },
   };
   return { deps, builds, dockerBuilds };
@@ -88,10 +92,12 @@ test("builds on first run, then reuses the cached image", async () => {
 
     const first = await ensureImage(cfg, {}, deps);
     assert.equal(first.rebuilt, true);
+    assert.equal(first.assetBuildId, "test-build-1");
     assert.equal(builds.length, 1);
 
     const second = await ensureImage(cfg, {}, deps);
     assert.equal(second.rebuilt, false);
+    assert.equal(second.assetBuildId, first.assetBuildId);
     assert.equal(builds.length, 1, "should not rebuild when fingerprint matches");
     assert.equal(second.guestDir, first.guestDir);
   } finally {

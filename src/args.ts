@@ -17,6 +17,8 @@ export interface ParsedArgs {
   allowFile?: string;
   userAllowFile?: string;
   stateDir?: string;
+  cacheDir?: string;
+  dataDir?: string;
   printConfig: boolean;
   verbose: boolean;
   help: boolean;
@@ -45,6 +47,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
         "allow-file": { type: "string" },
         "user-allow-file": { type: "string" },
         "state-dir": { type: "string" },
+        "cache-dir": { type: "string" },
+        "data-dir": { type: "string" },
         "print-config": { type: "boolean" },
         verbose: { type: "boolean", short: "v" },
         help: { type: "boolean", short: "h" },
@@ -64,6 +68,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     allowFile: v["allow-file"],
     userAllowFile: v["user-allow-file"],
     stateDir: v["state-dir"],
+    cacheDir: v["cache-dir"],
+    dataDir: v["data-dir"],
     printConfig: v["print-config"] ?? false,
     verbose: v.verbose ?? false,
     help: v.help ?? false,

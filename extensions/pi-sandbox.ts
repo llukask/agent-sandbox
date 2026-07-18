@@ -37,8 +37,18 @@ import { parseImageOverlay, mergeOverlays, type ImageOverlay } from "../src/imag
 import { createLogger } from "../src/log.ts";
 import { defaultAllowFileBody } from "../src/network.ts";
 import { realpathAllowingMissing } from "../src/realpath.ts";
-import { createVm, defaultCreateVmDeps } from "../src/vm/createVm.ts";
+import { defaultCreateVmDeps } from "../src/vm/createVm.ts";
+import { createPersistentVm } from "../src/vm/persistentVm.ts";
+import {
+  acquireWorkspaceLock,
+  checkpointPersistentVm,
+  persistentWorkspaceState,
+  WorkspaceLockError,
+  type PersistentWorkspaceState,
+  type WorkspaceLock,
+} from "../src/vm/persistentState.ts";
 import { appendAllowPattern, validateAllowPattern } from "../src/pi/allowGrant.ts";
+import { buildPersistentHomeEnv } from "../src/vm/runClaude.ts";
 
 const GUEST_WORKSPACE = "/workspace";
 const DEFAULT_GREP_LIMIT = 100;
@@ -54,6 +64,9 @@ type Runtime = {
   vm: VM;
   allowlist: ReturnType<typeof createAllowlist>;
   stopWatchers: Array<() => void>;
+  persistentState: PersistentWorkspaceState;
+  imageBuildId: string;
+  workspaceLock: WorkspaceLock;
 };
 
 function stripAtPrefix(value: string): string {
@@ -325,7 +338,7 @@ function sanitizeEnv(env: NodeJS.ProcessEnv | undefined): Record<string, string>
   return result;
 }
 
-function createSandboxBashOps(vm: VM, localCwd: string, shellPath: string): BashOperations {
+function createSandboxBashOps(vm: VM, localCwd: string, shellPath: string, guestHome: string): BashOperations {
   return {
     exec: async (command, cwd, { onData, signal, timeout, env }) => {
       if (signal?.aborted) throw new Error("aborted");
@@ -346,7 +359,7 @@ function createSandboxBashOps(vm: VM, localCwd: string, shellPath: string): Bash
       try {
         const proc = vm.exec([shellPath, "-lc", command], {
           cwd: guestCwd,
-          env: sanitizeEnv(env),
+          env: { ...buildPersistentHomeEnv(guestHome), ...(sanitizeEnv(env) ?? {}) },
           signal: controller.signal,
           stdout: "pipe",
           stderr: "pipe",
@@ -434,19 +447,34 @@ async function startRuntime(ctx: ExtensionContext): Promise<Runtime> {
     watchAllowFile(cfg.allowFile, (patterns) => allowlist.setSource("project", patterns), logger),
   ];
 
+  let workspaceLock: WorkspaceLock | undefined;
   try {
     const overlay = loadImageOverlay(cfg.imageOverlayFiles, logger);
-    const { guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger));
+    const { guestDir, assetBuildId: imageBuildId } = await ensureImage(cfg, overlay, ensureImageDeps(logger));
+    const persistentState = persistentWorkspaceState(cfg.stateDir, cfg.workspaceHostPath);
+    workspaceLock = acquireWorkspaceLock(persistentState);
     const vmDeps = defaultCreateVmDeps();
     vmDeps.recordEgress = createEgressRecorder(cfg.egressLogDir, cfg.workspaceHostPath);
-    const vm = await createVm(cfg, plan, allowlist, guestDir, vmDeps);
+    const vm = await createPersistentVm(
+      cfg,
+      plan,
+      allowlist,
+      guestDir,
+      persistentState,
+      imageBuildId,
+      vmDeps,
+    );
 
-    const runtime = { cfg, vm, allowlist, stopWatchers };
+    const runtime = { cfg, vm, allowlist, stopWatchers, persistentState, imageBuildId, workspaceLock };
     ctx.ui.setStatus("agent-sandbox", ctx.ui.theme.fg("accent", `agent-sandbox: ${GUEST_WORKSPACE}`));
     ctx.ui.notify(`agent-sandbox VM ready. ${cfg.workspaceHostPath} is mounted at ${GUEST_WORKSPACE}.`, "info");
     return runtime;
   } catch (err) {
     for (const stop of stopWatchers) stop();
+    workspaceLock?.release();
+    if (err instanceof WorkspaceLockError) {
+      ctx.ui.notify(`agent-sandbox could not start: ${err.message}`, "error");
+    }
     throw err;
   }
 }
@@ -512,10 +540,18 @@ export default function (pi: ExtensionAPI) {
     runtimeStarting = undefined;
     if (!activeRuntime) return;
     for (const stop of activeRuntime.stopWatchers) stop();
-    ctx.ui.setStatus("agent-sandbox", ctx.ui.theme.fg("muted", "agent-sandbox: stopping"));
+    ctx.ui.setStatus("agent-sandbox", ctx.ui.theme.fg("muted", "agent-sandbox: saving state"));
     try {
-      await activeRuntime.vm.close();
+      await checkpointPersistentVm(
+        activeRuntime.vm,
+        activeRuntime.persistentState,
+        activeRuntime.imageBuildId,
+        createLogger(activeRuntime.cfg.verbose),
+      );
+    } catch (err) {
+      ctx.ui.notify(`agent-sandbox could not save persistent VM state: ${(err as Error).message}`, "error");
     } finally {
+      activeRuntime.workspaceLock.release();
       ctx.ui.setStatus("agent-sandbox", undefined);
     }
   });
@@ -558,7 +594,7 @@ export default function (pi: ExtensionAPI) {
     async execute(id, params, signal, onUpdate, ctx) {
       const active = await ensureRuntime(ctx);
       const tool = createBashTool(GUEST_WORKSPACE, {
-        operations: createSandboxBashOps(active.vm, active.cfg.workspaceHostPath, shellPath),
+        operations: createSandboxBashOps(active.vm, active.cfg.workspaceHostPath, shellPath, active.cfg.guestHome),
       });
       return tool.execute(id, params, signal, onUpdate);
     },
@@ -662,7 +698,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("user_bash", async (_event, ctx) => {
     const active = await ensureRuntime(ctx);
-    return { operations: createSandboxBashOps(active.vm, active.cfg.workspaceHostPath, shellPath) };
+    return { operations: createSandboxBashOps(active.vm, active.cfg.workspaceHostPath, shellPath, active.cfg.guestHome) };
   });
 
   pi.on("before_agent_start", async (event, ctx) => {
@@ -673,7 +709,7 @@ export default function (pi: ExtensionAPI) {
       ? event.systemPrompt.replace(hostLine, guestLine)
       : `${event.systemPrompt}\n\n${guestLine}`;
     return {
-      systemPrompt: `${rewritten}\n\nagent-sandbox is active: Pi runs on the host, but read/write/edit/bash/ls/find/grep and ! shell commands operate inside the VM at ${GUEST_WORKSPACE}. Network egress is allowlisted. If a sandboxed command needs a blocked domain, use sandbox_allow_host with the narrowest host pattern and wait for user approval before retrying.`,
+      systemPrompt: `${rewritten}\n\nagent-sandbox is active: Pi runs on the host, but read/write/edit/bash/ls/find/grep and ! shell commands operate inside the VM at ${GUEST_WORKSPACE}. The VM root disk is checkpointed per workspace, so installed packages and other system changes persist across sessions for this working directory. Network egress is allowlisted. If a sandboxed command needs a blocked domain, use sandbox_allow_host with the narrowest host pattern and wait for user approval before retrying.`,
     };
   });
 
@@ -697,6 +733,8 @@ export default function (pi: ExtensionAPI) {
           `Guest workspace: ${GUEST_WORKSPACE}`,
           `Project allow-file: ${active.cfg.allowFile}`,
           `User allow-file: ${active.cfg.userAllowFile}`,
+          `Persistent state: ${active.persistentState.workspaceStateDir}`,
+          `Image build id: ${active.imageBuildId}`,
           `Shell: ${shellPath}`,
         ].join("\n"),
         "info",

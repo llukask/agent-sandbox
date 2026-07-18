@@ -47,7 +47,7 @@ const cfg = resolveConfig({
   workspaceHostPath: "/home/user/dev/proj",
 });
 const plan = buildClaudeMountPlan({
-  guestHome: "/root",
+  guestHome: "/opt/agent-home",
   sandboxClaudeDir: cfg.sandboxClaudeDir,
   sandboxClaudeJson: cfg.sandboxClaudeJson,
 });
@@ -57,7 +57,7 @@ test("mounts the workspace and the sandbox .claude dir at the host paths", () =>
   const opts = buildVmOptions(cfg, plan, allowlist, deps([]));
   const mounts = opts.vfs!.mounts!;
   assert.equal((mounts[WORKSPACE_GUEST_PATH] as any).__hostPath, "/home/user/dev/proj");
-  assert.equal((mounts["/root/.claude"] as any).__hostPath, cfg.sandboxClaudeDir);
+  assert.equal((mounts["/opt/agent-home/.claude"] as any).__hostPath, cfg.sandboxClaudeDir);
 });
 
 // The allow-file dir must be mounted read-only so the agent can't self-grant.

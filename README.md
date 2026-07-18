@@ -21,6 +21,9 @@ filesystem and network access are mediated by gondolin:
 
 - **Workspace only.** The current directory is mounted read-write at
   `/workspace`; nothing else on the host is visible to the agent.
+- **Persistent per-project VM.** The guest image is only a base. Each workspace
+  gets a checkpointed root disk, so tools installed at runtime (`apt`, `npm`,
+  `pip`, `cargo`, …) are still there in later sessions for that workspace.
 - **Isolated Claude home.** The sandbox has its own `~/.claude` (under the state
   dir, shared across projects) — *not* your real one. Log in once; later runs
   reuse the session.
@@ -73,8 +76,10 @@ agent-sandbox [options] [-- <claude args>]
   --allow-file <path>    project allow-file to read + watch (outside the workspace)
   --user-allow-file <p>  user-level allow-file shared across projects
   --workspace <path>     directory to mount instead of the cwd
-  --state-dir <path>     state dir for images, egress logs + Claude home
+  --cache-dir <path>     guest images       (default: ~/.cache/agent-sandbox)
+  --state-dir <path>     workspace VM checkpoints + egress logs
                          (default: ~/.local/state/agent-sandbox)
+  --data-dir <path>      sandbox Claude home (default: ~/.local/share/agent-sandbox)
   --print-config         print the resolved config and exit
   -v, --verbose          verbose logging to stderr
   -h, --help             show this help
@@ -106,7 +111,7 @@ $ pi install /path/to/agent-sandbox
 The extension overrides `bash`, `read`, `write`, `edit`, `ls`, `find`, `grep`,
 and `!` / `!!` user shell commands. It also adds:
 
-- `/sandbox-status` — show VM and allow-file paths.
+- `/sandbox-status` — show VM, allow-file, and persistent state paths.
 - `/sandbox-egress` — show recently denied network hosts.
 - `sandbox_allow_host` — a tool the agent can call to request user approval for
   a blocked host. On approval, the extension writes the relevant host-controlled
@@ -160,8 +165,10 @@ its workspace).
 ## The sandbox Claude home
 
 The sandbox does **not** use your real `~/.claude`. It keeps a dedicated home
-under `<state-dir>/claude-home/` (its `.claude` bound in as the guest's
-`~/.claude`), shared across every project on this machine. It starts empty, so
+under `<data-dir>/claude-home/` (e.g. `~/.local/share/agent-sandbox/claude-home/`,
+its `.claude` bound in as the guest's `~/.claude`), shared across every project
+on this machine. It lives in the data dir — not cache or state — because it
+holds your login and history and is worth preserving. It starts empty, so
 the first run drops you at a `claude` login; credentials persist there and are
 reused later.
 
@@ -178,22 +185,32 @@ user-level instructions without being able to modify the host file. Project
 ## How it works
 
 1. A custom Debian guest image is built once and cached under
-   `<state-dir>/images/<fingerprint>/`: `docker build` bakes Claude Code (the
+   `<cache-dir>/images/<fingerprint>/` (regenerable, so it lives in the cache
+   dir): `docker build` bakes Claude Code (the
    native binary, via the official installer), git, and ripgrep into
    `debian:trixie-slim` (no root needed), then gondolin turns it into VM assets
    with the kernel from Alpine's `linux-virt`.
-2. The VM boots with `/workspace` → your cwd and the sandbox Claude home → the
-   guest's `~/.claude`.
-3. `claude` runs as root in the guest with `IS_SANDBOX=1`. The sandbox
+2. A workspace lock is acquired under `<state-dir>/workspaces/<workspace-hash>/`
+   so only one VM can mutate that workspace's persistent disk at a time.
+3. For the current image asset build ID, agent-sandbox resumes
+   `<state-dir>/workspaces/<workspace-hash>/images/<asset-build-id>/checkpoint.qcow2`
+   when it exists, otherwise it boots from the base image. On shutdown the VM is
+   checkpointed back to that file.
+4. The VM boots with `/workspace` → your cwd and the sandbox Claude home → the
+   guest's `~/.claude`. Runtime `HOME` is `/opt/agent-home`, which lives on the
+   persistent root disk rather than gondolin's tmpfs `/root`.
+5. `claude` runs as root in the guest with `IS_SANDBOX=1`. The sandbox
    `.claude.json` is written into the guest after boot and read back before
    shutdown.
 
 ## Customizing the guest image
 
-Drop an `image.json` to add packages, run extra build steps, or bake in env.
-It's folded into the image fingerprint, so editing it rebuilds the image on the
-next run. Two optional locations, merged user-then-project (last `baseImage`
-wins):
+You can usually install tools at runtime and let the workspace checkpoint keep
+those changes. Use `image.json` when you want to bake common tools into the base
+image, run extra build steps, or bake in env. It's folded into the image
+fingerprint, so editing it rebuilds the image and usually starts a separate
+persistent checkpoint for that new base. Two optional locations, merged user-then-project
+(last `baseImage` wins):
 
 - **User-level** `~/.config/agent-sandbox/image.json` — tools you want everywhere.
 - **Project-level** `<workspace>/.agent-sandbox/image.json` — committed with the repo.

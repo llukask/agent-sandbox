@@ -16,7 +16,7 @@ test("defaults are applied when nothing is specified", () => {
   const c = resolve([]);
   assert.equal(c.memory, "24G");
   assert.equal(c.cpus, 12);
-  assert.equal(c.guestHome, "/root");
+  assert.equal(c.guestHome, "/opt/agent-home");
 });
 
 test("precedence: flags override env which overrides defaults", () => {
@@ -27,19 +27,28 @@ test("precedence: flags override env which overrides defaults", () => {
 });
 
 // The sandbox Claude home is isolated from the user's real ~/.claude: it lives
-// under the state dir (so it is shared across projects and survives runs),
-// never in the user's home.
-test("the sandbox claude home lives under the state dir, not in ~/.claude", () => {
+// under the DATA dir (important, non-regenerable login/history worth
+// preserving — not state or cache), and never in the user's home.
+test("the sandbox claude home lives under the data dir, not in ~/.claude", () => {
   const c = resolve([]);
-  assert.equal(c.sandboxClaudeDir, "/home/user/.local/state/agent-sandbox/claude-home/.claude");
-  assert.equal(c.sandboxClaudeJson, "/home/user/.local/state/agent-sandbox/claude-home/.claude.json");
+  assert.equal(c.sandboxClaudeDir, "/home/user/.local/share/agent-sandbox/claude-home/.claude");
+  assert.equal(c.sandboxClaudeJson, "/home/user/.local/share/agent-sandbox/claude-home/.claude.json");
   // the shared user memory comes from the real home, not the sandbox home
   assert.equal(c.userClaudeMd, "/home/user/.claude/CLAUDE.md");
 });
 
-test("--state-dir relocates the sandbox claude home", () => {
-  const c = resolve(["--state-dir", "/custom/state"]);
-  assert.equal(c.sandboxClaudeDir, "/custom/state/claude-home/.claude");
+test("--data-dir relocates the sandbox claude home; --state-dir does not", () => {
+  const c = resolve(["--data-dir", "/custom/data", "--state-dir", "/custom/state"]);
+  assert.equal(c.sandboxClaudeDir, "/custom/data/claude-home/.claude");
+});
+
+// Each XDG base is overridable independently and holds a distinct data class.
+test("images use the cache dir, egress logs the state dir, each independently", () => {
+  const c = resolve(["--cache-dir", "/c", "--state-dir", "/s", "--data-dir", "/d"]);
+  assert.equal(c.cacheDir, "/c");
+  assert.equal(c.stateDir, "/s");
+  assert.equal(c.dataDir, "/d");
+  assert.equal(c.egressLogDir, "/s/egress");
 });
 
 test("the egress logs live in a dir under the state dir", () => {

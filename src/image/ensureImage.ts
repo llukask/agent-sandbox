@@ -17,6 +17,7 @@ import {
   buildAssets as realBuildAssets,
   getAssetVersion,
   getDefaultArch,
+  loadAssetManifest,
   type Architecture,
 } from "@earendil-works/gondolin";
 import type { ResolvedConfig } from "../config.ts";
@@ -68,6 +69,8 @@ export class DependencyError extends Error {}
 export interface EnsureImageResult {
   guestDir: string;
   fingerprint: string;
+  /** Content-derived Gondolin asset build ID from the generated manifest. */
+  assetBuildId: string;
   imageTag: string;
   rebuilt: boolean;
 }
@@ -158,14 +161,16 @@ export async function ensureImage(
     overlay,
     deps.gondolinVersion,
   );
-  const imageDir = join(cfg.stateDir, "images", fp);
+  // Built images are large and fully regenerable from the fingerprint, so they
+  // live in the cache dir, not state.
+  const imageDir = join(cfg.cacheDir, "images", fp);
   const guestDir = join(imageDir, "assets");
   const fpFile = join(imageDir, FINGERPRINT_FILE);
 
   const forceRebuild = cfg.imageRebuild || opts.forceRebuild === true;
   if (!forceRebuild && isCached(guestDir, fpFile, fp)) {
     deps.logger.debug(`reusing cached image ${fp}`);
-    return { guestDir, fingerprint: fp, imageTag, rebuilt: false };
+    return { guestDir, fingerprint: fp, assetBuildId: readAssetBuildId(guestDir), imageTag, rebuilt: false };
   }
 
   // Only the build path needs these tools (a cache hit reuses prior output),
@@ -203,7 +208,13 @@ export async function ensureImage(
 
   writeFileSync(fpFile, fp);
   deps.logger.info("guest image ready.");
-  return { guestDir, fingerprint: fp, imageTag, rebuilt: true };
+  return { guestDir, fingerprint: fp, assetBuildId: readAssetBuildId(guestDir), imageTag, rebuilt: true };
+}
+
+function readAssetBuildId(guestDir: string): string {
+  const buildId = loadAssetManifest(guestDir)?.buildId;
+  if (!buildId) throw new Error(`guest image manifest is missing buildId: ${guestDir}`);
+  return buildId;
 }
 
 function isCached(guestDir: string, fpFile: string, fp: string): boolean {

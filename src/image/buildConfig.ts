@@ -29,9 +29,9 @@ const BASE_APT_PACKAGES = ["ca-certificates", "git", "ripgrep", "curl", "openssh
 
 /**
  * Persistent home the native Claude installer writes into at build time. The
- * runtime $HOME (/root) is a fresh tmpfs on every boot and the rootfs is
- * read-only, so the binary must live on the persistent rootfs instead — hence a
- * dedicated /opt home rather than the installer's default ~/.local.
+ * runtime /root is a fresh tmpfs on every boot, while /opt lives on the
+ * checkpointed root disk, so the binary must live on /opt instead — hence a
+ * dedicated install home rather than the installer's default ~/.local.
  */
 export const GUEST_CLAUDE_INSTALL_HOME = "/opt/claude-home";
 /** The claude launcher the installer drops under that home. */
@@ -68,10 +68,14 @@ export function buildDockerfile(overlay: ImageOverlay = {}, readme?: string): st
     `RUN HOME=${GUEST_CLAUDE_INSTALL_HOME} bash -c 'curl -fsSL https://claude.ai/install.sh | bash' \\`,
     ` && ln -s ${GUEST_CLAUDE_BIN} /usr/local/bin/claude`,
     // Claude's self-check wants ~/.local/bin (its canonical install dir, linked
-    // at runtime) on PATH. The runtime $HOME is tmpfs so its shell rc can't hold
-    // this; a profile.d snippet runs after /etc/profile sets the base PATH, so
-    // this prepend sticks for the `bash -lc` login shell that launches claude.
+    // at runtime) on PATH. A profile.d snippet runs after /etc/profile sets the
+    // base PATH, so this prepend sticks for the `bash -lc` login shell that
+    // launches claude.
     `RUN printf 'export PATH="$HOME/.local/bin:$PATH"\\n' > /etc/profile.d/claude-path.sh`,
+    // The runtime HOME used by agent-sandbox. It lives on the checkpointed root
+    // disk (unlike /root, which gondolin mounts as tmpfs), so user-level package
+    // installs such as cargo/npm/pip tools can survive across sessions.
+    `RUN mkdir -p /opt/agent-home && chmod 700 /opt/agent-home`,
     // Workspace files are FUSE-served and may appear owned by another uid;
     // git refuses to operate on "dubious ownership" dirs without this.
     `RUN printf '[safe]\\n\\tdirectory = *\\n' > /etc/gitconfig`,

@@ -43,16 +43,19 @@ test("suppresses the default flag when the user sets --permission-mode", () => {
   assert.equal(buildClaudeCommand(["--permission-mode=plan"])[2], "exec claude '--permission-mode=plan'");
 });
 
-test("guest env sets the MITM CA and IS_SANDBOX (skip-permissions as root)", () => {
-  const env = buildGuestEnv({ TERM: "screen-256color" }, "/root");
+test("guest env sets the MITM CA and persistent home for root-run tools", () => {
+  const env = buildGuestEnv({ TERM: "screen-256color" }, "/opt/agent-home");
   assert.equal(env.NODE_EXTRA_CA_CERTS, GUEST_MITM_CA);
   assert.equal(env.IS_SANDBOX, "1");
-  assert.equal(env.HOME, "/root");
+  assert.equal(env.HOME, "/opt/agent-home");
+  assert.equal(env.XDG_CACHE_HOME, "/opt/agent-home/.cache");
+  assert.equal(env.XDG_CONFIG_HOME, "/opt/agent-home/.config");
+  assert.equal(env.XDG_DATA_HOME, "/opt/agent-home/.local/share");
   assert.equal(env.TERM, "screen-256color");
 });
 
 test("falls back to a sane TERM when the host has none", () => {
-  assert.equal(buildGuestEnv({}, "/root").TERM, "xterm-256color");
+  assert.equal(buildGuestEnv({}, "/opt/agent-home").TERM, "xterm-256color");
 });
 
 // The injected memory must always carry the sandbox notice and point at the

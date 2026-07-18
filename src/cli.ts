@@ -13,7 +13,14 @@ import { parseArgs, ArgError } from "./args.ts";
 import { resolveConfig, ConfigError, EGRESS_DIR, type ResolvedConfig } from "./config.ts";
 import { buildClaudeMountPlan } from "./claudeHome.ts";
 import { ensureImage, defaultDeps as ensureImageDeps, DependencyError } from "./image/ensureImage.ts";
-import { createVm, defaultCreateVmDeps } from "./vm/createVm.ts";
+import { defaultCreateVmDeps } from "./vm/createVm.ts";
+import { createPersistentVm } from "./vm/persistentVm.ts";
+import {
+  acquireWorkspaceLock,
+  checkpointPersistentVm,
+  persistentWorkspaceState,
+  WorkspaceLockError,
+} from "./vm/persistentState.ts";
 import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
 import { startSpinner } from "./spinner.ts";
@@ -58,7 +65,11 @@ Options:
                          ~/.config/agent-sandbox/allowed-hosts)
   --image-rebuild        force rebuild of the guest image
   --workspace <path>     directory to mount instead of the cwd
-  --state-dir <path>     override the state dir (images, egress logs, Claude home)
+  --cache-dir <path>     override the cache dir (guest images; default: XDG cache)
+  --state-dir <path>     override the state dir (VM checkpoints, egress logs;
+                         default: XDG state)
+  --data-dir <path>      override the data dir (sandbox Claude home; default:
+                         XDG data)
   --print-config         print the resolved config and exit
   -v, --verbose          verbose logging to stderr
   -h, --help             show this help
@@ -93,7 +104,7 @@ The image is built for the current workspace's overlay, so run it from the
 project (or pass --workspace) whose image.json you want applied.
 
   --workspace <path>     directory whose image overlay to apply (default: cwd)
-  --state-dir <path>     override the state dir (images, egress logs, Claude home)
+  --state-dir <path>     override the state dir (images, VM checkpoints, egress logs, Claude home)
   -v, --verbose          verbose logging to stderr (streams the docker build)
   -h, --help             show this help
 `;
@@ -197,10 +208,24 @@ async function main(argv: string[]): Promise<number> {
     throw err;
   }
   let guestDir: string;
+  let imageBuildId: string;
   try {
-    ({ guestDir } = await ensureImage(cfg, overlay, ensureImageDeps(logger)));
+    ({ guestDir, assetBuildId: imageBuildId } = await ensureImage(cfg, overlay, ensureImageDeps(logger)));
   } catch (err) {
     if (err instanceof DependencyError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      for (const stop of stopWatchers) stop();
+      return 2;
+    }
+    throw err;
+  }
+
+  const persistentState = persistentWorkspaceState(cfg.stateDir, cfg.workspaceHostPath);
+  let workspaceLock: ReturnType<typeof acquireWorkspaceLock>;
+  try {
+    workspaceLock = acquireWorkspaceLock(persistentState);
+  } catch (err) {
+    if (err instanceof WorkspaceLockError) {
       process.stderr.write(`agent-sandbox: ${err.message}\n`);
       for (const stop of stopWatchers) stop();
       return 2;
@@ -219,11 +244,21 @@ async function main(argv: string[]): Promise<number> {
   // across the whole span. runClaude's onLaunch stops it the instant before the
   // pty attaches (claude owns the terminal then); the finally is the backstop.
   const spinner = startSpinner("booting microVM…");
-  let vm: Awaited<ReturnType<typeof createVm>>;
+  let vm: Awaited<ReturnType<typeof createPersistentVm>>;
   try {
-    vm = await createVm(cfg, plan, allowlist, guestDir, vmDeps);
+    vm = await createPersistentVm(
+      cfg,
+      plan,
+      allowlist,
+      guestDir,
+      persistentState,
+      imageBuildId,
+      vmDeps,
+    );
   } catch (err) {
     spinner.stop();
+    for (const stop of stopWatchers) stop();
+    workspaceLock.release();
     throw err;
   }
 
@@ -236,7 +271,11 @@ async function main(argv: string[]): Promise<number> {
   } finally {
     spinner.stop(); // idempotent backstop if runClaude threw before launch
     for (const stop of stopWatchers) stop();
-    await vm.close();
+    try {
+      await checkpointPersistentVm(vm, persistentState, imageBuildId, logger);
+    } finally {
+      workspaceLock.release();
+    }
   }
 }
 
@@ -338,6 +377,18 @@ async function runRebuildCommand(argv: string[]): Promise<number> {
     throw err;
   }
 
+  const persistentState = persistentWorkspaceState(cfg.stateDir, cfg.workspaceHostPath);
+  let workspaceLock: ReturnType<typeof acquireWorkspaceLock>;
+  try {
+    workspaceLock = acquireWorkspaceLock(persistentState);
+  } catch (err) {
+    if (err instanceof WorkspaceLockError) {
+      process.stderr.write(`agent-sandbox: ${err.message}\n`);
+      return 2;
+    }
+    throw err;
+  }
+
   try {
     const result = await ensureImage(cfg, overlay, ensureImageDeps(logger), {
       forceRebuild: true,
@@ -351,6 +402,8 @@ async function runRebuildCommand(argv: string[]): Promise<number> {
       return 2;
     }
     throw err;
+  } finally {
+    workspaceLock.release();
   }
 }
 
