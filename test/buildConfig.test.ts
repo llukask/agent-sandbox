@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateBuildConfig } from "@earendil-works/gondolin";
-import { buildDockerfile, buildGuestConfig, BASE_IMAGE } from "../src/image/buildConfig.ts";
+import {
+  buildDockerfile,
+  buildGuestConfig,
+  BASE_IMAGE,
+  GUEST_INIT_EXTRA,
+} from "../src/image/buildConfig.ts";
 
 test("Dockerfile uses the Debian/glibc base and installs claude + tools", () => {
   const df = buildDockerfile();
@@ -80,4 +85,19 @@ test("guest config references the prebuilt image, never pulls, empty postBuild",
 
 test("guest config leaves env unset when none is given", () => {
   assert.equal(buildGuestConfig({ arch: "x86_64", imageTag: "t:1" }).env, undefined);
+});
+
+// devtmpfs provides no /dev/fd, and bash process substitution `<(...)` needs
+// it (nix develop's get-env.sh, among others). The init-extra script recreates
+// the conventional symlinks on every boot; losing this wiring silently breaks
+// those tools again.
+test("guest config wires the init-extra script that restores /dev/fd", () => {
+  const cfg = buildGuestConfig({
+    arch: "x86_64",
+    imageTag: "t:1",
+    initExtraPath: "/work/init-extra.sh",
+  });
+  assert.ok(validateBuildConfig(cfg));
+  assert.equal(cfg.init?.rootfsInitExtra, "/work/init-extra.sh");
+  assert.match(GUEST_INIT_EXTRA, /ln -s \/proc\/self\/fd \/dev\/fd/);
 });

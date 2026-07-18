@@ -93,12 +93,29 @@ export function buildDockerfile(overlay: ImageOverlay = {}, readme?: string): st
   return lines.join("\n") + "\n";
 }
 
+/**
+ * Shell appended to the guest init (gondolin's `init.rootfsInitExtra`), run on
+ * every boot before sandboxd starts. devtmpfs provides device nodes only, so
+ * the conventional /dev/fd + std* symlinks are missing — and bash process
+ * substitution `<(...)` needs /dev/fd (nix develop's get-env.sh broke on
+ * this). Folded into the image fingerprint by imageIdentity, so edits here
+ * rebuild the image.
+ */
+export const GUEST_INIT_EXTRA = `# Conventional /dev symlinks (devtmpfs provides only real device nodes).
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -s /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -s /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -s /proc/self/fd/2 /dev/stderr
+`;
+
 export interface GuestConfigOptions {
   arch: Architecture;
   /** local tag of the prebuilt Docker image to use as the rootfs */
   imageTag: string;
   /** env baked into the guest at runtime (gondolin sets it from the manifest) */
   env?: Record<string, string>;
+  /** host path of the init-extra script (the GUEST_INIT_EXTRA content) */
+  initExtraPath?: string;
 }
 
 export function buildGuestConfig(opts: GuestConfigOptions): BuildConfig {
@@ -113,6 +130,7 @@ export function buildGuestConfig(opts: GuestConfigOptions): BuildConfig {
     // Use the image we just built locally; never pull it.
     oci: { image: opts.imageTag, runtime: "docker", pullPolicy: "never" },
     ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.initExtraPath ? { init: { rootfsInitExtra: opts.initExtraPath } } : {}),
     // Customization happened in the Docker image; nothing to do in-chroot
     // (which would need root).
     postBuild: { commands: [] },

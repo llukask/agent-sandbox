@@ -31,7 +31,7 @@ import {
   type Architecture,
 } from "@earendil-works/gondolin";
 import type { ResolvedConfig } from "../config.ts";
-import { buildDockerfile, buildGuestConfig } from "./buildConfig.ts";
+import { buildDockerfile, buildGuestConfig, GUEST_INIT_EXTRA } from "./buildConfig.ts";
 import {
   acquireImageBuildLock,
   defaultBuildLockDeps,
@@ -147,10 +147,13 @@ function defaultDockerBuild(dockerfile: string, tag: string, verbose: boolean, n
 export function imageIdentity(
   overlay: ImageOverlay,
   gondolinVersion: string,
+  // The init-extra snippet ships outside the Dockerfile, so it joins the
+  // fingerprint here; parameterized (with the real default) for testability.
+  initExtra: string = GUEST_INIT_EXTRA,
 ): { dockerfile: string; arch: Architecture; fingerprint: string; imageTag: string } {
   const arch = getDefaultArch();
   const dockerfile = buildDockerfile(overlay, readPackagedReadme() ?? undefined);
-  const fp = fingerprint({ dockerfile, arch }, gondolinVersion);
+  const fp = fingerprint({ dockerfile, arch, initExtra }, gondolinVersion);
   return { dockerfile, arch, fingerprint: fp, imageTag: `agent-sandbox-guest:${fp}` };
 }
 
@@ -247,7 +250,11 @@ export async function ensureImage(
     // a plain finally lets the original error surface.
     const workDir = join(imageDir, "build-work");
     mkdirSync(workDir, { recursive: true });
-    const config = buildGuestConfig({ arch, imageTag, env: overlay.env });
+    // gondolin wants the init-extra script as a file path; stage it in the
+    // work dir we already own for this build.
+    const initExtraPath = join(workDir, "init-extra.sh");
+    writeFileSync(initExtraPath, GUEST_INIT_EXTRA);
+    const config = buildGuestConfig({ arch, imageTag, env: overlay.env, initExtraPath });
     try {
       await deps.buildAssets(config, { outputDir: guestDir, verbose: true, workDir });
     } finally {

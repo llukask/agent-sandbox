@@ -258,6 +258,16 @@ test("a concurrent build of the same image is awaited and its result reused", as
   }
 });
 
+// The init-extra script isn't part of the Dockerfile, so it must be folded
+// into the fingerprint separately — otherwise editing it would keep serving
+// cached images without the change.
+test("editing the guest init snippet changes the fingerprint", () => {
+  const a = imageIdentity({}, "test-1");
+  const b = imageIdentity({}, "test-1", "ln -s /proc/self/fd /dev/fd # v2");
+  assert.equal(a.dockerfile, b.dockerfile, "the Dockerfile itself is unchanged");
+  assert.notEqual(a.fingerprint, b.fingerprint);
+});
+
 // Guard: a gondolin version bump must invalidate the cache.
 test("a different gondolin version triggers a rebuild under a new key", async () => {
   const dir = mkdtempSync(join(tmpdir(), "as-img-"));
