@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { BuildConfig, BuildResult } from "@earendil-works/gondolin";
 import {
   ensureImage,
+  imageIdentity,
   missingBuildDependencies,
   DependencyError,
   REQUIRED_BUILD_COMMANDS,
@@ -215,6 +216,43 @@ test("cleans up a work dir with read-only dirs and propagates the build error", 
     };
     await assert.rejects(ensureImage(makeCfg(dir), {}, deps), /symlink escaping/);
     assert.ok(seenWorkDir && !existsSync(seenWorkDir), "work dir should be removed despite read-only dirs");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Two projects sharing an overlay share the image fingerprint, and the
+// workspace lock doesn't cover the image cache — so two concurrent first runs
+// used to race: one's rmSync(imageDir) deleted the other's in-progress build
+// (mke2fs: "No such file or directory while lstat"). The build lock makes the
+// second process wait, and it must then reuse the winner's cache, not rebuild.
+test("a concurrent build of the same image is awaited and its result reused", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const cfg = makeCfg(dir);
+    const { deps, builds } = countingDeps();
+    const { fingerprint } = imageIdentity({}, deps.gondolinVersion);
+    const imageDir = join(dir, "images", fingerprint);
+    const lockDir = join(dir, "images", `${fingerprint}.lock`);
+
+    // Simulate the other process: it holds the lock now and finishes its
+    // build (cache files + lock release) while we wait.
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, "owner.json"), JSON.stringify({ pid: 12345 }));
+    deps.buildLockDeps = {
+      isPidAlive: () => true,
+      sleep: async () => {
+        mkdirSync(join(imageDir, "assets"), { recursive: true });
+        writeFileSync(join(imageDir, "assets", "manifest.json"), JSON.stringify({ version: 1, buildId: "winner" }));
+        writeFileSync(join(imageDir, "fingerprint.txt"), fingerprint);
+        rmSync(lockDir, { recursive: true, force: true });
+      },
+    };
+
+    const r = await ensureImage(cfg, {}, deps);
+    assert.equal(r.rebuilt, false, "should reuse the concurrent winner's cache");
+    assert.equal(r.assetBuildId, "winner");
+    assert.equal(builds.length, 0, "must not build over the winner's output");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

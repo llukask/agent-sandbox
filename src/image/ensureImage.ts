@@ -32,6 +32,11 @@ import {
 } from "@earendil-works/gondolin";
 import type { ResolvedConfig } from "../config.ts";
 import { buildDockerfile, buildGuestConfig } from "./buildConfig.ts";
+import {
+  acquireImageBuildLock,
+  defaultBuildLockDeps,
+  type BuildLockDeps,
+} from "./buildLock.ts";
 import { fingerprint } from "./fingerprint.ts";
 import type { Logger } from "../log.ts";
 import type { ImageOverlay } from "../imageOverlay.ts";
@@ -50,6 +55,8 @@ export interface EnsureImageDeps {
   /** a string that changes when gondolin changes (cache-busts on upgrade) */
   gondolinVersion: string;
   logger: Logger;
+  /** pid-liveness + sleep for the per-image build lock — injected for testing */
+  buildLockDeps?: BuildLockDeps;
 }
 
 /**
@@ -194,47 +201,70 @@ export async function ensureImage(
     );
   }
 
-  deps.logger.info(
-    opts.noCache
-      ? "rebuilding guest image from scratch (--no-cache; refreshing dependencies)…"
-      : forceRebuild
-        ? "rebuilding guest image (--image-rebuild)…"
-        : "building guest image (first run for this config; this can take a few minutes)…",
-  );
-
-  // Stage 1: bake the Debian image with docker (no root needed).
-  deps.logger.info("[1/2] building base image with docker…");
-  deps.dockerBuild(dockerfile, imageTag, cfg.verbose, opts.noCache === true);
-
-  // Stage 2: gondolin turns the prebuilt image into VM assets (export rootfs,
-  // fetch kernel, build the ext4 disk + initramfs). This is the step that used
-  // to look like a hang right after docker finished, so we announce it and let
-  // gondolin stream its own progress (verbose) regardless of -v.
-  deps.logger.info("[2/2] packaging microVM image (exporting rootfs, kernel, initramfs)…");
-  rmSync(imageDir, { recursive: true, force: true });
-  mkdirSync(guestDir, { recursive: true });
-  const config = buildGuestConfig({ arch, imageTag, env: overlay.env });
-  // Own the gondolin work dir: gondolin's default cleanup (`finally { rmSync }`)
-  // throws EACCES when the extracted rootfs contains read-only dirs (e.g. a
-  // baked Nix store), masking the real build error. Passing workDir disables
-  // that cleanup; forceRmSync below handles the read-only case, and doing it in
-  // a plain finally lets the original error surface.
-  const workDir = join(imageDir, "build-work");
-  mkdirSync(workDir, { recursive: true });
+  // The image cache is shared across workspaces (same fingerprint for every
+  // project with the same overlay), so builders of the same image must be
+  // serialized: without this, one process's rmSync(imageDir) deletes another's
+  // in-progress build mid-mke2fs. The lock dir sits NEXT TO the image dir so
+  // that rmSync can't remove it.
+  mkdirSync(join(cfg.cacheDir, "images"), { recursive: true });
+  const lockDeps = deps.buildLockDeps ?? defaultBuildLockDeps();
+  const releaseLock = await acquireImageBuildLock(join(cfg.cacheDir, "images", `${fp}.lock`), {
+    ...lockDeps,
+    onWait: () =>
+      deps.logger.info("another agent-sandbox is building this image; waiting for it to finish…"),
+  });
   try {
-    await deps.buildAssets(config, { outputDir: guestDir, verbose: true, workDir });
-  } finally {
-    try {
-      forceRmSync(workDir);
-    } catch (err) {
-      // Never mask the build error with a cleanup error.
-      deps.logger.info(`warning: could not remove build work dir ${workDir}: ${String(err)}`);
+    // Re-check under the lock: if we waited, the winner usually built exactly
+    // this fingerprint and this is now a plain cache hit.
+    if (!forceRebuild && isCached(guestDir, fpFile, fp)) {
+      deps.logger.info("image was built by a concurrent agent-sandbox; reusing it.");
+      return { guestDir, fingerprint: fp, assetBuildId: readAssetBuildId(guestDir), imageTag, rebuilt: false };
     }
-  }
 
-  writeFileSync(fpFile, fp);
-  deps.logger.info("guest image ready.");
-  return { guestDir, fingerprint: fp, assetBuildId: readAssetBuildId(guestDir), imageTag, rebuilt: true };
+    deps.logger.info(
+      opts.noCache
+        ? "rebuilding guest image from scratch (--no-cache; refreshing dependencies)…"
+        : forceRebuild
+          ? "rebuilding guest image (--image-rebuild)…"
+          : "building guest image (first run for this config; this can take a few minutes)…",
+    );
+
+    // Stage 1: bake the Debian image with docker (no root needed).
+    deps.logger.info("[1/2] building base image with docker…");
+    deps.dockerBuild(dockerfile, imageTag, cfg.verbose, opts.noCache === true);
+
+    // Stage 2: gondolin turns the prebuilt image into VM assets (export rootfs,
+    // fetch kernel, build the ext4 disk + initramfs). This is the step that used
+    // to look like a hang right after docker finished, so we announce it and let
+    // gondolin stream its own progress (verbose) regardless of -v.
+    deps.logger.info("[2/2] packaging microVM image (exporting rootfs, kernel, initramfs)…");
+    rmSync(imageDir, { recursive: true, force: true });
+    mkdirSync(guestDir, { recursive: true });
+    // Own the gondolin work dir: gondolin's default cleanup (`finally { rmSync }`)
+    // throws EACCES when the extracted rootfs contains read-only dirs (e.g. a
+    // baked Nix store), masking the real build error. Passing workDir disables
+    // that cleanup; forceRmSync below handles the read-only case, and doing it in
+    // a plain finally lets the original error surface.
+    const workDir = join(imageDir, "build-work");
+    mkdirSync(workDir, { recursive: true });
+    const config = buildGuestConfig({ arch, imageTag, env: overlay.env });
+    try {
+      await deps.buildAssets(config, { outputDir: guestDir, verbose: true, workDir });
+    } finally {
+      try {
+        forceRmSync(workDir);
+      } catch (err) {
+        // Never mask the build error with a cleanup error.
+        deps.logger.info(`warning: could not remove build work dir ${workDir}: ${String(err)}`);
+      }
+    }
+
+    writeFileSync(fpFile, fp);
+    deps.logger.info("guest image ready.");
+    return { guestDir, fingerprint: fp, assetBuildId: readAssetBuildId(guestDir), imageTag, rebuilt: true };
+  } finally {
+    releaseLock();
+  }
 }
 
 /**
