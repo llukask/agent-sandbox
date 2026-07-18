@@ -71,6 +71,7 @@ agent-sandbox [options] [-- <claude args>]
 
   --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
   --cpus <n>             VM virtual CPUs                       (default: 12)
+  --disk-size <size>     minimum guest root-disk size          (default: 50G)
   --allow-host <host>    extra allowed egress host (repeatable)
   --image-rebuild        force rebuild of the guest image
   --allow-file <path>    project allow-file to read + watch (outside the workspace)
@@ -131,8 +132,9 @@ union of both files plus any `--allow-host`.
 
 - **User-level** (`~/.config/agent-sandbox/allowed-hosts`) — shared across
   projects, seeded on first run with the Anthropic endpoints (required) plus
-  common dev hosts (npm, PyPI, GitHub). It lives outside any workspace, so the
-  guest can't reach it.
+  common dev hosts (npm, PyPI, GitHub, Nix). It lives outside any workspace, so
+  the guest can't reach it. Seeding happens only when the file doesn't exist
+  yet; on an existing install, add newly-seeded defaults by hand.
 - **Project-level** (`<workspace>/.agent-sandbox/allowed-hosts`) — travels with
   the repo. agent-sandbox mounts `.agent-sandbox` **read-only**, so the agent
   can read the allowlist but can't grant itself access.
@@ -192,13 +194,16 @@ user-level instructions without being able to modify the host file. Project
    with the kernel from Alpine's `linux-virt`.
 2. A workspace lock is acquired under `<state-dir>/workspaces/<workspace-hash>/`
    so only one VM can mutate that workspace's persistent disk at a time.
-3. For the current image asset build ID, agent-sandbox resumes
-   `<state-dir>/workspaces/<workspace-hash>/images/<asset-build-id>/checkpoint.qcow2`
-   when it exists, otherwise it boots from the base image. On shutdown the VM is
-   checkpointed back to that file.
+3. For the current image key — the asset build ID, plus a hash of the
+   `image.json` `commands` when present — agent-sandbox resumes
+   `<state-dir>/workspaces/<workspace-hash>/images/<image-key>/checkpoint.qcow2`
+   when it exists, otherwise it boots from the base image (running the
+   `commands` first). On shutdown the VM is checkpointed back to that file.
 4. The VM boots with `/workspace` → your cwd and the sandbox Claude home → the
    guest's `~/.claude`. Runtime `HOME` is `/opt/agent-home`, which lives on the
-   persistent root disk rather than gondolin's tmpfs `/root`.
+   persistent root disk rather than gondolin's tmpfs `/root`. The root disk is
+   grown to `--disk-size` (default 50G) at boot; the checkpoint qcow2 is
+   sparse, so host space is only consumed by what the guest actually writes.
 5. `claude` runs as root in the guest with `IS_SANDBOX=1`. The sandbox
    `.claude.json` is written into the guest after boot and read back before
    shutdown.
@@ -206,11 +211,8 @@ user-level instructions without being able to modify the host file. Project
 ## Customizing the guest image
 
 You can usually install tools at runtime and let the workspace checkpoint keep
-those changes. Use `image.json` when you want to bake common tools into the base
-image, run extra build steps, or bake in env. It's folded into the image
-fingerprint, so editing it rebuilds the image and usually starts a separate
-persistent checkpoint for that new base. Two optional locations, merged user-then-project
-(last `baseImage` wins):
+those changes. Use `image.json` to make setup declarative instead. Two optional
+locations, merged user-then-project (last `baseImage` wins):
 
 - **User-level** `~/.config/agent-sandbox/image.json` — tools you want everywhere.
 - **Project-level** `<workspace>/.agent-sandbox/image.json` — committed with the repo.
@@ -219,22 +221,87 @@ persistent checkpoint for that new base. Two optional locations, merged user-the
 {
   "baseImage": "ubuntu:24.04",                              // override the FROM (default: debian:trixie-slim)
   "packages": ["python3", "python3-pip", "jq"],            // apt packages (Debian base)
-  "commands": ["pip install --break-system-packages ruff"],// extra RUN steps
+  "commands": ["pip install --break-system-packages ruff"],// run in the VM on first boot per workspace
   "env": { "MY_FLAG": "1" }                                 // baked into the guest
 }
 ```
 
+The fields split into two stages:
+
+- **`baseImage` / `packages` / `env`** shape the Docker-built base image.
+  They're folded into the image fingerprint, so editing them rebuilds the
+  image (shared by all workspaces) and starts a separate persistent
+  checkpoint for the new base.
+- **`commands`** run *inside the VM* as root on the **first boot for each
+  workspace**, before claude starts; the shutdown checkpoint then persists the
+  result, so they don't run again. Their egress goes through the normal
+  allowlist (a blocked host fails the boot — check `agent-sandbox egress`).
+  Editing `commands` starts a fresh checkpoint for that workspace and re-runs
+  them — which also discards tools installed manually in the previous
+  checkpoint. They deliberately do not run in `docker build`: the docker path
+  would give project configs unrestricted host-side network, and its OCI
+  packaging can't represent everything (see the Nix section).
+
 Claude Code is installed as its native binary, so a custom base just needs
 `apt`, `bash`, and `curl` + `ca-certificates` for the installer — a
 Debian/Ubuntu slim is the safe choice.
+
+### Using Nix in the guest
+
+Nix (including flakes) works inside the sandbox; the pieces that need care:
+
+- **No systemd.** The guest boots gondolin's own init, so the standard
+  multi-user daemon install can't work. Use the
+  [Determinate installer](https://install.determinate.systems) with
+  `--init none` — the agent runs as root, so Nix operates on `/nix`
+  directly without a daemon. Flakes are enabled by default.
+- **Build sandbox.** Pass `--extra-conf 'sandbox = false'`: the VM is already
+  the isolation boundary, and Nix's own sandbox may trip over the minimal
+  guest kernel.
+- **TLS.** Nothing to do — gondolin installs its MITM CA into the guest's
+  system trust store and exports `SSL_CERT_FILE`, which Nix honors. If a
+  fixed-output build ever fails TLS verification, set
+  `NIX_SSL_CERT_FILE=$SSL_CERT_FILE` for that build.
+- **Egress.** Runtime fetches need `cache.nixos.org`,
+  `channels.nixos.org`, and `releases.nixos.org`; flake inputs like
+  `github:NixOS/nixpkgs` also need `codeload.github.com`. All of these are in
+  the seeded allowlist defaults — older installs must add them to
+  `~/.config/agent-sandbox/allowed-hosts` by hand.
+
+The declarative setup is an `image.json` command (runs on the first boot of
+each workspace; `install.determinate.systems` is in the seeded allowlist):
+
+```jsonc
+{
+  "commands": [
+    "curl --proto '=https' --tlsv1.2 -fsSL https://install.determinate.systems/nix | sh -s -- install linux --init none --no-confirm --extra-conf 'sandbox = false'"
+  ]
+}
+```
+
+Running the same command manually inside a session works too. Either way
+`/nix` lives on the persistent root disk, so it survives across sessions of
+that workspace, and the installer's profile hook puts Nix on `PATH` for new
+login shells.
+
+Nix cannot be baked into the Docker base image (only `commands` work): when
+gondolin packages the Docker image into a VM disk, its rootfs hardening
+rewrites every absolute symlink to a relative one, and unlinking symlinks
+inside the read-only (`0555`) Nix store directories fails with `EACCES`. This
+is exactly why `commands` run inside the VM instead of as Dockerfile `RUN`s.
 
 ### Refreshing dependencies (`rebuild`)
 
 The image is cached by a fingerprint of its Dockerfile, which pins no versions,
 so an unchanged config keeps serving the *same* baked dependencies — even
 `--image-rebuild` reuses docker's layer cache. To pull the latest claude and
-tools, run `rebuild`: it forces `docker build --no-cache`, re-packages the VM
-assets, and exits without starting a session.
+tools, run `rebuild`: it forces `docker build --no-cache` and re-packages the
+VM assets. When the merged `image.json` has `commands`, it then boots the
+fresh image once, runs them, and saves the current workspace's checkpoint —
+so `rebuild` refreshes command-installed tools too, and the next session
+starts from the provisioned checkpoint instead of paying the first-boot
+install. It exits without starting a claude session. (Other workspaces
+sharing the image run their `commands` on their own next session.)
 
 ```console
 $ agent-sandbox rebuild           # update deps for the cwd's image
