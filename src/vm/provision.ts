@@ -60,6 +60,49 @@ export interface ProvisionOptions {
 }
 
 /**
+ * Everything prebakeCheckpoint needs, injected: it orders the steps and owns
+ * the "never checkpoint a failed provision" invariant, while the callers bind
+ * the real VM/provision/checkpoint implementations.
+ */
+export interface PrebakeDeps<V> {
+  hasCheckpoint: () => boolean;
+  createVm: () => Promise<V>;
+  provision: (vm: V) => Promise<void>;
+  /** persist the provisioned disk (the real impl closes the VM on its own errors) */
+  checkpoint: (vm: V) => Promise<void>;
+  closeVm: (vm: V) => Promise<void>;
+}
+
+/**
+ * `rebuild`-time provisioning: boot the freshly built image once, run the
+ * overlay commands, and checkpoint — so the workspace's next session resumes
+ * instantly instead of paying the first-boot install. Skips (without booting)
+ * when there is nothing to run or the lineage already has a checkpoint (an
+ * unchanged image after rebuild keeps its runtime state).
+ */
+export async function prebakeCheckpoint<V>(
+  commands: readonly string[],
+  deps: PrebakeDeps<V>,
+): Promise<"skipped" | "provisioned"> {
+  if (commands.length === 0 || deps.hasCheckpoint()) return "skipped";
+  const vm = await deps.createVm();
+  try {
+    await deps.provision(vm);
+  } catch (err) {
+    // Same invariant as the session flow: no checkpoint of a half-provisioned
+    // disk; the next attempt starts from the clean base.
+    try {
+      await deps.closeVm(vm);
+    } catch {
+      // the provisioning error is the story; close is best-effort
+    }
+    throw err;
+  }
+  await deps.checkpoint(vm);
+  return "provisioned";
+}
+
+/**
  * Run the overlay commands in order, stopping at the first failure — later
  * commands typically build on earlier ones, so continuing past a failure
  * would provision a half-broken disk. The caller must NOT checkpoint the VM

@@ -22,7 +22,12 @@ import {
   persistentWorkspaceState,
   WorkspaceLockError,
 } from "./vm/persistentState.ts";
-import { checkpointKey, runProvisionCommands, ProvisionError } from "./vm/provision.ts";
+import {
+  checkpointKey,
+  prebakeCheckpoint,
+  runProvisionCommands,
+  ProvisionError,
+} from "./vm/provision.ts";
 import { runClaude } from "./vm/runClaude.ts";
 import { createAllowlist } from "./allowlist.ts";
 import { startSpinner } from "./spinner.ts";
@@ -82,10 +87,11 @@ Anything after -- is forwarded verbatim to claude, e.g.:
 Subcommands:
   rebuild                rebuild the guest image from scratch (docker
                          --no-cache), refreshing apt/npm dependencies — claude
-                         and the baked tools — to their latest versions, then
-                         exit without starting a session. Unlike
-                         --image-rebuild, it does not reuse docker's layer
-                         cache, so dependencies actually update.
+                         and the baked tools — to their latest versions, run
+                         any image.json commands, checkpoint, and exit without
+                         starting a session. Unlike --image-rebuild, it does
+                         not reuse docker's layer cache, so dependencies
+                         actually update.
   egress                 show hosts the sandbox denied (the usual cause of a
                          failed request); --allowed shows reached hosts
                          instead, --json emits the raw summary, --clear wipes
@@ -97,10 +103,15 @@ const REBUILD_HELP = `agent-sandbox rebuild — rebuild the guest image, refresh
 Usage: agent-sandbox rebuild [options]
 
 Forces a from-scratch image build (docker build --no-cache) and re-packages
-the microVM assets, then exits without starting a session. Use it to pull
-newer versions of the baked-in dependencies (claude, git, ripgrep, …) — a
-plain run reuses the cached image, and --image-rebuild reuses docker's layer
-cache, so neither updates dependencies on its own.
+the microVM assets. Use it to pull newer versions of the baked-in
+dependencies (claude, git, ripgrep, …) — a plain run reuses the cached image,
+and --image-rebuild reuses docker's layer cache, so neither updates
+dependencies on its own.
+
+When the merged image.json has "commands", rebuild then boots the fresh image
+once, runs them, and saves this workspace's checkpoint, so the next session
+starts from it instead of paying the first-boot install. It exits without
+starting a claude session either way.
 
 The image is built for the current workspace's overlay, so run it from the
 project (or pass --workspace) whose image.json you want applied.
@@ -433,9 +444,59 @@ async function runRebuildCommand(argv: string[]): Promise<number> {
       noCache: true,
     });
     process.stdout.write(`Guest image rebuilt with refreshed dependencies (${result.fingerprint}).\n`);
+
+    // Prebake the workspace checkpoint: boot the fresh image once, run the
+    // overlay commands, checkpoint, exit. Without this the next session would
+    // pay the first-boot install; doing it here keeps `rebuild` the one
+    // command that refreshes everything (baked deps AND command-installed
+    // tools) for this workspace.
+    const commands = overlay.commands ?? [];
+    const imageKey = checkpointKey(result.assetBuildId, commands);
+    if (commands.length > 0 && !hasPersistentCheckpoint(persistentState, imageKey)) {
+      const plan = buildClaudeMountPlan({
+        guestHome: cfg.guestHome,
+        sandboxClaudeDir: cfg.sandboxClaudeDir,
+        sandboxClaudeJson: cfg.sandboxClaudeJson,
+      });
+      mkdirSync(cfg.sandboxClaudeDir, { recursive: true });
+      ensureAllowFile(
+        cfg.userAllowFile,
+        "user-level (applies to every project)",
+        defaultAllowFileBody(),
+      );
+      ensureAllowFile(cfg.allowFile, "project-level (this workspace)");
+      const allowlist = createAllowlist(cfg.allowedHosts);
+      // Watched, not just read once: a long install that hits a blocked host
+      // in a *later* command can be unblocked by an allow-file edit mid-run.
+      const stopWatchers = [
+        watchAllowFile(cfg.userAllowFile, (p) => allowlist.setSource("user", p), logger),
+        watchAllowFile(cfg.allowFile, (p) => allowlist.setSource("project", p), logger),
+      ];
+      const vmDeps = defaultCreateVmDeps();
+      vmDeps.recordEgress = createEgressRecorder(cfg.egressLogDir, cfg.workspaceHostPath);
+      try {
+        process.stderr.write("running image.json commands (provisioning this workspace's checkpoint)…\n");
+        await prebakeCheckpoint(commands, {
+          hasCheckpoint: () => hasPersistentCheckpoint(persistentState, imageKey),
+          createVm: () =>
+            createPersistentVm(cfg, plan, allowlist, result.guestDir, persistentState, imageKey, vmDeps),
+          provision: (vm) =>
+            runProvisionCommands(vm, commands, {
+              guestHome: cfg.guestHome,
+              hostEnv: process.env,
+              logger,
+            }),
+          checkpoint: (vm) => checkpointPersistentVm(vm, persistentState, imageKey, logger),
+          closeVm: (vm) => vm.close(),
+        });
+        process.stdout.write("Workspace checkpoint provisioned; the next session starts from it.\n");
+      } finally {
+        for (const stop of stopWatchers) stop();
+      }
+    }
     return 0;
   } catch (err) {
-    if (err instanceof DependencyError) {
+    if (err instanceof DependencyError || err instanceof ProvisionError) {
       process.stderr.write(`agent-sandbox: ${err.message}\n`);
       return 2;
     }
