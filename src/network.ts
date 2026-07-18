@@ -34,8 +34,27 @@ export const DEV_HOSTS: readonly string[] = [
   "pypi.org",
   "files.pythonhosted.org",
   "github.com",
+  // Matching is exact-or-`*.`, so `github.com` alone misses the subdomains
+  // fetch tools actually hit: tarball downloads (flake inputs, `go mod`,
+  // pip VCS installs) go through codeload, the gh CLI through api.
+  "codeload.github.com",
+  "api.github.com",
   "objects.githubusercontent.com",
   "raw.githubusercontent.com",
+];
+
+/**
+ * Hosts Nix needs at runtime: the binary cache and release/channel/registry
+ * infrastructure, plus the Determinate installer for installing Nix inside a
+ * running guest. (Baking Nix into the image needs none of these — `docker
+ * build` runs on the host, outside the sandbox. Flake inputs from GitHub are
+ * covered by the dev hosts above.)
+ */
+export const NIX_HOSTS: readonly string[] = [
+  "cache.nixos.org",
+  "channels.nixos.org",
+  "releases.nixos.org",
+  "install.determinate.systems",
 ];
 
 /**
@@ -53,6 +72,10 @@ export function defaultAllowFileBody(): string {
     "# Common development hosts — package registries and source hosting.",
     "# Remove any you don't want this machine's sandboxes to reach.",
     ...DEV_HOSTS,
+    "",
+    "# Nix — binary cache, channels/releases, and the Determinate installer.",
+    "# Remove if this machine's sandboxes don't use Nix.",
+    ...NIX_HOSTS,
     "",
   ].join("\n");
 }
