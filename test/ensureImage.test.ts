@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BuildConfig, BuildResult } from "@earendil-works/gondolin";
@@ -168,6 +168,53 @@ test("a different image overlay produces a different fingerprint", async () => {
     const r2 = await ensureImage(makeCfg(mkdtempSync(join(tmpdir(), "as-img-"))), { packages: ["jq"] }, b.deps);
 
     assert.notEqual(r1.fingerprint, r2.fingerprint);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Guard: gondolin's own work-dir cleanup (`finally { rmSync }`) throws EACCES
+// on read-only dirs (e.g. an extracted Nix store), masking the real build
+// error. Passing our own workDir disables that cleanup, so ensureImage must
+// both provide one and remove it afterwards.
+test("passes its own work dir to buildAssets and removes it after a build", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const { deps } = countingDeps();
+    let seenWorkDir: string | undefined;
+    const inner = deps.buildAssets;
+    deps.buildAssets = async (config, options) => {
+      seenWorkDir = options.workDir;
+      assert.ok(options.workDir && existsSync(options.workDir), "work dir should exist during the build");
+      return inner(config, options);
+    };
+    await ensureImage(makeCfg(dir), {}, deps);
+    assert.ok(seenWorkDir, "buildAssets should receive a workDir");
+    assert.ok(seenWorkDir.startsWith(dir), "work dir should live under the cache dir");
+    assert.ok(!existsSync(seenWorkDir), "work dir should be removed after the build");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The Nix-store case: a failed build leaves read-only (0555) directories that
+// plain rmSync cannot delete. The original build error must surface (not an
+// EACCES from cleanup), and the work dir must still be fully removed.
+test("cleans up a work dir with read-only dirs and propagates the build error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "as-img-"));
+  try {
+    const { deps } = countingDeps();
+    let seenWorkDir: string | undefined;
+    deps.buildAssets = async (_config, options) => {
+      seenWorkDir = options.workDir!;
+      const store = join(seenWorkDir, "rootfs", "nix", "store", "abc-pkg");
+      mkdirSync(store, { recursive: true });
+      writeFileSync(join(store, "lib.so"), "x");
+      chmodSync(store, 0o555);
+      throw new Error("symlink escaping the rootfs");
+    };
+    await assert.rejects(ensureImage(makeCfg(dir), {}, deps), /symlink escaping/);
+    assert.ok(seenWorkDir && !existsSync(seenWorkDir), "work dir should be removed despite read-only dirs");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

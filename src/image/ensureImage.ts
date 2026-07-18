@@ -11,7 +11,17 @@
  * an image.json overlay changes the Dockerfile and thus rebuilds.
  */
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   buildAssets as realBuildAssets,
@@ -204,11 +214,62 @@ export async function ensureImage(
   rmSync(imageDir, { recursive: true, force: true });
   mkdirSync(guestDir, { recursive: true });
   const config = buildGuestConfig({ arch, imageTag, env: overlay.env });
-  await deps.buildAssets(config, { outputDir: guestDir, verbose: true });
+  // Own the gondolin work dir: gondolin's default cleanup (`finally { rmSync }`)
+  // throws EACCES when the extracted rootfs contains read-only dirs (e.g. a
+  // baked Nix store), masking the real build error. Passing workDir disables
+  // that cleanup; forceRmSync below handles the read-only case, and doing it in
+  // a plain finally lets the original error surface.
+  const workDir = join(imageDir, "build-work");
+  mkdirSync(workDir, { recursive: true });
+  try {
+    await deps.buildAssets(config, { outputDir: guestDir, verbose: true, workDir });
+  } finally {
+    try {
+      forceRmSync(workDir);
+    } catch (err) {
+      // Never mask the build error with a cleanup error.
+      deps.logger.info(`warning: could not remove build work dir ${workDir}: ${String(err)}`);
+    }
+  }
 
   writeFileSync(fpFile, fp);
   deps.logger.info("guest image ready.");
   return { guestDir, fingerprint: fp, assetBuildId: readAssetBuildId(guestDir), imageTag, rebuilt: true };
+}
+
+/**
+ * `rmSync` that also handles read-only directories. Unlinking an entry needs
+ * write permission on its *parent dir*, so a tree containing 0555 dirs (a Nix
+ * store extracted from an OCI image) defeats plain `rmSync`. Retry after
+ * making every directory writable.
+ */
+export function forceRmSync(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return;
+  } catch {
+    // fall through to the chmod pass
+  }
+  makeDirsWritable(dir);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+/** Add owner-write to every directory in the tree (files don't need it). */
+function makeDirsWritable(root: string): void {
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries;
+    try {
+      chmodSync(current, 0o700);
+      entries = readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue; // best effort; the retried rmSync reports what remains
+    }
+    // isDirectory() is false for symlinks, so this never follows one out of
+    // the tree.
+    for (const e of entries) if (e.isDirectory()) stack.push(join(current, e.name));
+  }
 }
 
 function readAssetBuildId(guestDir: string): string {
