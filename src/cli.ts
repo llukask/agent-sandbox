@@ -60,6 +60,8 @@ reused by every later run.
 Options:
   --memory <size>        VM memory ceiling, e.g. 4G or 16G    (default: 24G)
   --cpus <n>             VM virtual CPUs                       (default: 12)
+  --disk-size <size>     minimum guest root-disk size          (default: 50G)
+                         (sparse: only what the guest writes costs host space)
   --allow-host <host>    extra allowed egress host (repeatable). Egress is
                          otherwise governed by the watched allow-files below;
                          the user-level one is seeded with Anthropic + common

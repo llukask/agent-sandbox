@@ -11,6 +11,7 @@ import { parseArgs as nodeParseArgs } from "node:util";
 export interface ParsedArgs {
   memory?: string;
   cpus?: string;
+  diskSize?: string;
   allowHost: string[];
   imageRebuild: boolean;
   workspace?: string;
@@ -41,6 +42,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       options: {
         memory: { type: "string" },
         cpus: { type: "string" },
+        "disk-size": { type: "string" },
         "allow-host": { type: "string", multiple: true },
         "image-rebuild": { type: "boolean" },
         workspace: { type: "string" },
@@ -62,6 +64,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return {
     memory: v.memory,
     cpus: v.cpus,
+    diskSize: v["disk-size"],
     allowHost: (v["allow-host"] as string[] | undefined) ?? [],
     imageRebuild: v["image-rebuild"] ?? false,
     workspace: v.workspace,

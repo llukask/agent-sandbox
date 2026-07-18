@@ -26,9 +26,11 @@ export const BASE_IMAGE = "debian:trixie-slim";
 
 /**
  * apt packages always installed. `curl` + `ca-certificates` are needed for the
- * native Claude installer; the rest is the agent's baseline toolage.
+ * native Claude installer; `e2fsprogs` provides the resize2fs that gondolin's
+ * boot-time root-disk grow (VMOptions rootfs.size) runs in the guest — the
+ * slim base doesn't ship it; the rest is the agent's baseline toolage.
  */
-const BASE_APT_PACKAGES = ["ca-certificates", "git", "ripgrep", "curl", "openssh-client"];
+const BASE_APT_PACKAGES = ["ca-certificates", "git", "ripgrep", "curl", "openssh-client", "e2fsprogs"];
 
 /**
  * Persistent home the native Claude installer writes into at build time. The

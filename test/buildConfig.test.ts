@@ -9,6 +9,9 @@ test("Dockerfile uses the Debian/glibc base and installs claude + tools", () => 
   assert.match(BASE_IMAGE, /debian.*trixie/); // Debian (glibc) slim, no Node
   assert.match(df, /apt-get install .*\bgit\b/);
   assert.match(df, /apt-get install .*\bripgrep\b/);
+  // resize2fs (e2fsprogs) must be in the guest: gondolin's boot-time root-disk
+  // grow (VMOptions rootfs.size) runs it, and debian slim doesn't ship it.
+  assert.match(df, /apt-get install .*\be2fsprogs\b/);
   // claude is installed as the native binary, not via npm
   assert.ok(!df.includes("npm install"));
   assert.match(df, /claude\.ai\/install\.sh/);

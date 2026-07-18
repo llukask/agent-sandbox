@@ -13,6 +13,8 @@ export interface ResolvedConfig {
   workspaceHostPath: string;
   memory: string;
   cpus: number;
+  /** minimum guest root-disk size (qcow2 grows sparsely, so a big value is cheap) */
+  diskSize: string;
   /**
    * The static base of the egress allowlist: hosts from repeated
    * `--allow-host`. Everything else comes from the watched allow-files (the
@@ -102,6 +104,11 @@ const DEFAULTS = {
   // need headroom to boot, so default generously.
   memory: "24G",
   cpus: 12,
+  // Minimum virtual size of the guest root disk. Without it the disk is the
+  // build-time ext4 (content + ~20% padding), leaving ~200 MiB for runtime
+  // installs. The checkpoint qcow2 stays sparse, so 50G costs the host only
+  // what the guest actually writes.
+  diskSize: "50G",
 } as const;
 
 export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
@@ -113,6 +120,9 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
   validateMemory(memory);
 
   const cpus = parseCpus(args.cpus ?? env.AGENT_SANDBOX_CPUS);
+
+  const diskSize = args.diskSize ?? env.AGENT_SANDBOX_DISK_SIZE ?? DEFAULTS.diskSize;
+  validateDiskSize(diskSize);
 
   // Three XDG bases, each independently overridable (flag > env > XDG default),
   // because the data they hold is different in kind:
@@ -154,6 +164,7 @@ export function resolveConfig(inputs: ConfigInputs): ResolvedConfig {
     workspaceHostPath,
     memory,
     cpus,
+    diskSize,
     extraHosts,
     allowedHosts,
     imageRebuild: args.imageRebuild,
@@ -245,6 +256,14 @@ function validateWorkspace(workspace: string, homedir: string): void {
 function validateMemory(memory: string): void {
   if (!/^\d+[MG]$/i.test(memory)) {
     throw new ConfigError(`invalid --memory "${memory}" (expected e.g. 512M or 2G)`);
+  }
+}
+
+function validateDiskSize(diskSize: string): void {
+  // gondolin's rootfs.size accepts K/M/G/T suffixes; K is pointless for a
+  // root disk, so accept the sizes a user would plausibly mean.
+  if (!/^\d+[MGT]$/i.test(diskSize)) {
+    throw new ConfigError(`invalid --disk-size "${diskSize}" (expected e.g. 20G or 512M)`);
   }
 }
 

@@ -16,14 +16,17 @@ test("defaults are applied when nothing is specified", () => {
   const c = resolve([]);
   assert.equal(c.memory, "24G");
   assert.equal(c.cpus, 12);
+  assert.equal(c.diskSize, "50G");
   assert.equal(c.guestHome, "/opt/agent-home");
 });
 
 test("precedence: flags override env which overrides defaults", () => {
-  const env = { AGENT_SANDBOX_MEMORY: "8G", AGENT_SANDBOX_CPUS: "2" };
-  const c = resolve(["--memory", "4G"], env);
+  const env = { AGENT_SANDBOX_MEMORY: "8G", AGENT_SANDBOX_CPUS: "2", AGENT_SANDBOX_DISK_SIZE: "10G" };
+  const c = resolve(["--memory", "4G", "--disk-size", "80G"], env);
   assert.equal(c.memory, "4G"); // flag wins
   assert.equal(c.cpus, 2); // env wins over default
+  assert.equal(c.diskSize, "80G"); // flag wins over env
+  assert.equal(resolve([], env).diskSize, "10G"); // env wins over default
 });
 
 // The sandbox Claude home is isolated from the user's real ~/.claude: it lives
@@ -70,10 +73,11 @@ test("rejects mounting / or the home directory as workspace", () => {
   assert.throws(() => resolve([], {}, "/home/user"), ConfigError);
 });
 
-test("rejects malformed memory and cpus", () => {
+test("rejects malformed memory, cpus, and disk size", () => {
   assert.throws(() => resolve(["--memory", "2gigs"]), ConfigError);
   assert.throws(() => resolve(["--cpus", "0"]), ConfigError);
   assert.throws(() => resolve(["--cpus", "two"]), ConfigError);
+  assert.throws(() => resolve(["--disk-size", "big"]), ConfigError);
 });
 
 test("default allow-file lives in the workspace and is masked read-only", () => {

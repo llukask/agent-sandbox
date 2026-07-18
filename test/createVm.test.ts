@@ -75,6 +75,15 @@ test("passes memory and cpus through to VM options", () => {
   assert.equal(opts.cpus, 6);
 });
 
+// Without rootfs.size the guest disk is the build-time ext4 (content + ~20%
+// padding — ~200 MiB free), and runtime installs ENOSPC. gondolin grows the
+// qcow2 to this minimum and resize2fs-es it at boot; sparse, so a big value
+// costs the host only what's actually written.
+test("requests the configured minimum root disk size", () => {
+  const opts = buildVmOptions(cfg, plan, allowlist, deps([]));
+  assert.equal(opts.rootfs?.size, "50G");
+});
+
 // The gate must be our dynamic allowlist (so file edits apply at runtime),
 // not gondolin's static allowedHosts.
 test("wires the dynamic allowlist gate into createHttpHooks", () => {

@@ -84,6 +84,10 @@ export function buildVmOptions(
     httpHooks,
     memory: cfg.memory,
     cpus: cfg.cpus,
+    // Minimum virtual root-disk size: gondolin grows the (sparse) qcow2 and
+    // resize2fs-es it at boot. Without this the disk is the build-time ext4
+    // with ~20% padding, and runtime installs quickly hit ENOSPC.
+    rootfs: { size: cfg.diskSize },
   };
 }
 
